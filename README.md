@@ -36,3 +36,7 @@ xcrun swiftc -swift-version 6 -O Sources/BLT2Parser.swift Sources/Colormaps.swif
   Sources/Exporter.swift Sources/ImageRenderer.swift Tests/VerifyCore.swift -o build/VerifyCore
 build/VerifyCore
 ```
+
+## License
+
+[MIT License](LICENSE)
