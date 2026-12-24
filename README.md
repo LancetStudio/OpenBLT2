@@ -23,6 +23,16 @@ The GitHub build is free, with no StoreKit dependency, Developer ID certificate 
 
 **如何解释读数**　总计数与均值来自原始像素。超阈值和为 ROI 内各像素 `max(原始值 − 标尺下限, 0)` 之和，随下限变化。统一标尺不会校正曝光时间、增益或仪器响应。配色是近似显示方案。拼图预览缩小时保留局部峰值，请用单图和原始数据核对细节。
 
+## Privacy
+
+**隐私政策与技术支持**
+
+OpenBLT2 在你的 Mac 上读取和处理你选择的图像与文件夹。图像、文件名和 ROI 测量结果不会上传给开发者。导出文件保存在你选择的位置，使用云盘时由相应的存储服务负责同步。OpenBLT2 不含广告或第三方分析工具，不跟踪用户。
+
+Mac App Store 版使用 Apple 的 StoreKit 处理试用、购买和恢复购买。试用和解锁状态保存在本机，开发者不会通过应用收集你的付款信息或购买记录。Apple 处理交易的方式见 [Apple 隐私政策](https://www.apple.com/legal/privacy/)。
+
+如需技术支持或有隐私问题，请联系 [support@lancet.studio](mailto:support@lancet.studio)。请只提供系统版本和复现步骤，避免发送敏感数据。
+
 ## Format limits
 
 The reader targets the observed GV6000 Plus layout with a 1,012-byte header, 376-byte frame headers, one luminescence frame (type 12) and an optional brightfield frame (type 1). Unknown or duplicate channels are rejected. Compatibility with other instruments or firmware is unverified. TIFF input must be upright and single-page. A file can contain up to 32 million pixels per frame. The shared decoded input limit is 1 GiB.
