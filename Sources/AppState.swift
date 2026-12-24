@@ -38,6 +38,31 @@ final class AppState: ObservableObject {
     @Published var statusBanner: String? = nil
     @Published var errorMessage: String? = nil
     private var pendingURLs: [URL] = []
+
+    #if OPENBLT2_APPSTORE
+    let store = StorePurchases()
+    private var launchURLs: [URL] = []
+
+    func accessChanged(_ access: StoreAccess) {
+        if access.allowsWork(at: Date()) {
+            let urls = launchURLs
+            launchURLs.removeAll()
+            if !urls.isEmpty { openURLs(urls) }
+        } else {
+            showBatchExportSheet = false
+            pendingURLs.removeAll()
+            if access == .revoked || access == .expired { launchURLs.removeAll() }
+        }
+    }
+    #endif
+
+    private var canWork: Bool {
+        #if OPENBLT2_APPSTORE
+        store.allowsWork()
+        #else
+        true
+        #endif
+    }
     @Published var isBusy: Bool = false {
         didSet {
             if !isBusy && !pendingURLs.isEmpty {
@@ -120,6 +145,12 @@ final class AppState: ObservableObject {
 
     func openURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        #if OPENBLT2_APPSTORE
+        guard canWork else {
+            if store.access == .checking || store.access == .locked { launchURLs.append(contentsOf: urls) }
+            return
+        }
+        #endif
         if isBusy {
             pendingURLs.append(contentsOf: urls)
             return
@@ -134,6 +165,7 @@ final class AppState: ObservableObject {
             await MainActor.run {
                 self.isBusy = false
                 self.busyLabel = ""
+                guard self.canWork else { return }
                 let fresh = loaded.filter { !existingPaths.contains($0.url.standardizedFileURL.path) }
                 if !fresh.isEmpty {
                     let wasEmpty = self.samples.isEmpty
@@ -186,6 +218,7 @@ final class AppState: ObservableObject {
     }
 
     func presentOpenPanel(foldersOnly: Bool = false) {
+        guard canWork else { return }
         let panel = NSOpenPanel()
         panel.title = "选择 .blt2 文件、16-bit -raw.tif 或实验文件夹"
         panel.canChooseFiles = !foldersOnly
@@ -348,6 +381,7 @@ final class AppState: ObservableObject {
     }
 
     func exportCurrentImage(includeColorbar: Bool) {
+        guard canWork else { return }
         guard let sample = activeSample else { return }
         var snap = settings
         snap.sanitize()
@@ -363,7 +397,7 @@ final class AppState: ObservableObject {
         let suffix = base + (includeColorbar && snap.displayMode != .brightfield ? "_with_scale" : "")
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).png"
         panel.allowedContentTypes = [.png]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
 
         isBusy = true
         busyLabel = "正在导出 PNG..."
@@ -391,6 +425,7 @@ final class AppState: ObservableObject {
     }
 
     func exportStandaloneColorbar() {
+        guard canWork else { return }
         guard let sample = activeSample ?? selectedSamples.first else { return }
         var snap = settings
         snap.sanitize()
@@ -400,7 +435,7 @@ final class AppState: ObservableObject {
         panel.title = "导出独立高清标尺 (300 DPI PNG)"
         panel.nameFieldStringValue = "Colorbar_\(Int(lo))-\(Int(hi))_\(snap.colormap.shortName).png"
         panel.allowedContentTypes = [.png]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
 
         do {
             guard let img = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snap, width: 320, height: 1100)
@@ -415,12 +450,13 @@ final class AppState: ObservableObject {
     }
 
     func exportCurrentRaw16TIFF() {
+        guard canWork else { return }
         guard let sample = activeSample else { return }
         let panel = NSSavePanel()
         panel.title = "导出无损 16-bit 原始发光 TIFF"
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))_luminescence_raw16.tif"
         panel.allowedContentTypes = [.tiff]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
 
         isBusy = true
         busyLabel = "正在导出 16-bit TIFF..."
@@ -444,6 +480,7 @@ final class AppState: ObservableObject {
     }
 
     func exportFigureGridNow() {
+        guard canWork else { return }
         let targets = selectedSamples
         guard !targets.isEmpty else {
             errorMessage = ExportError.noSamplesSelected.localizedDescription
@@ -456,7 +493,7 @@ final class AppState: ObservableObject {
         panel.title = "导出多鼠统一标尺拼图 (300 DPI PNG)"
         panel.nameFieldStringValue = "Figure_Grid_\(targets.count)mice_\(Int(snap.scaleMin))-\(Int(snap.scaleMax)).png"
         panel.allowedContentTypes = [.png]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
 
         isBusy = true
         busyLabel = "正在渲染 \(targets.count) 只小鼠拼图..."
@@ -482,6 +519,7 @@ final class AppState: ObservableObject {
     }
 
     func showBatchOptions() {
+        guard canWork else { return }
         batchOptions.forceUnifiedScale = settings.useUnifiedScale
         if !settings.useUnifiedScale {
             batchOptions.exportGrid = false
@@ -492,6 +530,7 @@ final class AppState: ObservableObject {
     }
 
     func runBatchExport() {
+        guard canWork else { return }
         let targets = selectedSamples
         guard !targets.isEmpty else {
             errorMessage = ExportError.noSamplesSelected.localizedDescription
@@ -503,7 +542,7 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "导出到此文件夹"
-        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        guard panel.runModal() == .OK, canWork, let dir = panel.url else { return }
 
         var snap = settings
         snap.sanitize()
@@ -543,6 +582,7 @@ final class AppState: ObservableObject {
     }
 
     func copyROICSVToClipboard() {
+        guard canWork else { return }
         let targets = selectedSamples.isEmpty ? (activeSample.map { [$0] } ?? []) : selectedSamples
         guard !targets.isEmpty else { return }
         var snap = settings
@@ -563,6 +603,7 @@ final class AppState: ObservableObject {
             errorMessage = "勾选的样本中没有 ROI。请勾选已绘制 ROI 的样本。"
             return
         }
+        guard canWork else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
         statusBanner = "已复制 \(exportedCount) 只小鼠的 ROI 定量表格（可直接粘贴进 Excel / GraphPad）"

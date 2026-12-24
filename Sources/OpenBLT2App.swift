@@ -42,7 +42,13 @@ struct OpenBLT2App: App {
 
     var body: some Scene {
         Window("OpenBLT2", id: "main") {
-            ContentView(state: state)
+            Group {
+                #if OPENBLT2_APPSTORE
+                StoreWorkspace(state: state, store: state.store)
+                #else
+                ContentView(state: state)
+                #endif
+            }
                 .onAppear {
                     appDelegate.sharedState = state
                     appDelegate.flushPendingURLs()

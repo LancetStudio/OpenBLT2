@@ -1,0 +1,59 @@
+{
+  "identifier": "1663002A-01B5-4012-8B7F-2649D064BAA4",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "0",
+      "familyShareable": false,
+      "internalID": "6BD351C3-7A61-403C-879F-D15CA4AF447F",
+      "localizations": [
+        {
+          "description": "免费试用 OpenBLT2 全部功能 3 天，不自动扣费。",
+          "displayName": "3 天试用",
+          "locale": "zh_CN"
+        },
+        {
+          "description": "Try all OpenBLT2 features free for 3 days.",
+          "displayName": "3-day Trial",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.siweili.product0004.trial3days",
+      "referenceName": "OpenBLT2 3-day Trial",
+      "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "68.00",
+      "familyShareable": false,
+      "internalID": "2B00E3B8-6FE7-42DD-BC51-FFA0AC2294B8",
+      "localizations": [
+        {
+          "description": "一次购买，永久解锁 OpenBLT2 全部功能。",
+          "displayName": "永久解锁",
+          "locale": "zh_CN"
+        },
+        {
+          "description": "One-time purchase to unlock all features.",
+          "displayName": "Lifetime Unlock",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.siweili.product0004.lifetime",
+      "referenceName": "OpenBLT2 Lifetime",
+      "type": "NonConsumable"
+    }
+  ],
+  "settings": {
+    "_applicationInternalID": "6851666582",
+    "_failTransactionsEnabled": false,
+    "_lastSynchronizedDate": 0,
+    "_locale": "zh_CN",
+    "_storefront": "CHN",
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}
