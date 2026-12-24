@@ -18,6 +18,8 @@ struct StoreWorkspace: View {
                                 Text("试用至 \(end.formatted(date: .abbreviated, time: .shortened))")
                                 Spacer()
                                 Button("永久解锁…") { showingOffer = true }
+                                    .buttonStyle(.borderedProminent)
+                                    .buttonBorderShape(.capsule)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 7)
@@ -30,7 +32,7 @@ struct StoreWorkspace: View {
             } else {
                 StoreOffer(store: store)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .windowBackgroundColor))
+                    .background(.background)
             }
         }
         .frame(minWidth: 1000, minHeight: 600)
@@ -67,15 +69,8 @@ struct StoreOffer: View {
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable().scaledToFit().frame(width: 86, height: 86)
-                .accessibilityHidden(true)
-            VStack(spacing: 6) {
-                Text("OpenBLT2").font(.system(size: 29, weight: .semibold))
-                Text("查看 BLT2 和 16 位 TIFF，调整色标、测量 ROI 并批量导出。")
-                    .foregroundStyle(.secondary)
-            }
+        VStack(spacing: 20) {
+            BrandHeader(subtitle: "查看 BLT2 和 16 位 TIFF，调整色标、测量 ROI 并批量导出。")
             VStack(spacing: 12) {
                 Text(title).font(.title2.bold())
                 if store.access == .checking {
@@ -88,18 +83,23 @@ struct StoreOffer: View {
                     }
                     Text("试用到期后，打开图像、测量和导出需要永久解锁。原文件不受影响。")
                         .foregroundStyle(.secondary)
-                    if let price = store.price {
-                        Text("一次支付 \(price)，永久使用全部功能，无订阅。").font(.headline)
+                    if store.price != nil {
+                        Text("一次购买，永久使用全部功能，无订阅。")
                     }
-                    if store.access == .locked {
-                        Button("开始 3 天免费试用") { Task { await store.buy(StoreID.trial) } }
-                            .buttonStyle(.borderedProminent)
+                    VStack(spacing: 10) {
+                        if store.access == .locked {
+                            CapsuleAction("开始 3 天免费试用", primary: true) {
+                                Task { await store.buy(StoreID.trial) }
+                            }
                             .disabled(!store.canTry)
+                        }
+                        if let price = store.price {
+                            CapsuleAction("永久解锁  \(price)", primary: store.access != .locked) {
+                                Task { await store.buy(StoreID.lifetime) }
+                            }
+                        }
                     }
-                    if let price = store.price {
-                        Button("永久解锁  \(price)") { Task { await store.buy(StoreID.lifetime) } }
-                            .buttonStyle(.bordered)
-                    }
+                    .frame(maxWidth: 320)
                     if store.loading {
                         ProgressView("正在获取 App Store 价格…").controlSize(.small)
                     } else if store.price == nil || (store.access == .locked && !store.canTry) {
@@ -112,8 +112,7 @@ struct StoreOffer: View {
             .disabled(store.busy)
             .frame(maxWidth: .infinity)
             .padding(22)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.1)))
+            .workspaceSurface()
             if let notice = store.notice { Text(notice).foregroundStyle(.secondary) }
             HStack(spacing: 24) {
                 Button("恢复购买") { Task { await store.restore() } }
@@ -121,7 +120,9 @@ struct StoreOffer: View {
                     store.loadCatalog()
                     Task { await store.refresh() }
                 }
-                if let dismiss { Button("返回工作区", action: dismiss) }
+                if let dismiss {
+                    Button("返回工作区", action: dismiss).keyboardShortcut(.cancelAction)
+                }
                 if store.busy { ProgressView().controlSize(.small) }
             }
             .buttonStyle(.link).disabled(store.busy)
@@ -129,7 +130,7 @@ struct StoreOffer: View {
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
         .padding(26)
-        .frame(width: 554)
+        .frame(minWidth: 490, idealWidth: 554, maxWidth: 554)
     }
 }
 #endif

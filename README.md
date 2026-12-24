@@ -6,7 +6,7 @@ OpenBLT2 用于查看小动物活体成像数据。可在明场上叠加发光�
 
 ## 下载与安装
 
-[下载 OpenBLT2 1.0.0（通用 DMG）](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.0/OpenBLT2-1.0.0-macOS-universal-unsigned.dmg) · [SHA-256 校验值](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.0/SHA256SUMS.txt)
+[下载 OpenBLT2 1.0.1（通用 DMG）](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.1/OpenBLT2-1.0.1-macOS-universal-unsigned.dmg) · [SHA-256 校验值](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.1/SHA256SUMS.txt)
 
 **GitHub 版**免费开放全部功能，无试用期、无内购。打开 DMG 后将 OpenBLT2 拖到“应用程序”。此版本仅作本地签名，未使用 Apple 开发者证书，也未经公证。macOS 可能会阻止首次打开。请核对下载来源和校验值，并参阅 [Apple 的安全提示](https://support.apple.com/zh-cn/102445)。
 

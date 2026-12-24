@@ -7,58 +7,67 @@ struct ContentView: View {
     @State private var isDropTargeted = false
 
     @State private var inspectorVisible = true
-    @State private var visibility = NavigationSplitViewVisibility.all
+    @State private var sidebarVisible = true
 
     var body: some View {
         Group {
             if state.samples.isEmpty {
                 EmptyCanvasView(state: state)
             } else {
-                NavigationSplitView(columnVisibility: $visibility) {
-                    SidebarView(state: state)
-                        .navigationSplitViewColumnWidth(min: 190, ideal: 228, max: 310)
-                } detail: {
+                HSplitView {
+                    if sidebarVisible {
+                        SidebarView(state: state)
+                            .frame(minWidth: 212, idealWidth: 228, maxWidth: 280)
+                    }
                     CenterWorkspaceView(state: state)
-                        .frame(minWidth: 475)
-                        .navigationTitle(state.viewMode == .grid ? "拼图" : state.activeSample?.displayName ?? "OpenBLT2")
-                        .navigationSubtitle("已选 \(state.selectedSamples.count) / \(state.samples.count)")
-                        .inspector(isPresented: $inspectorVisible) {
-                            InspectorView(state: state)
-                                .inspectorColumnWidth(min: 300, ideal: 316, max: 400)
-                        }
-                        .toolbar(id: "Workspace") {
-                            ToolbarItem(id: "open", placement: .navigation) {
-                                Button {
-                                    state.presentOpenPanel()
-                                } label: {
-                                    Label("添加样本", systemImage: "folder.badge.plus")
-                                }.help("添加样本或文件夹 (⌘O)")
-                            }
-                            ToolbarItem(id: "export") {
-                                Button {
-                                    state.showBatchOptions()
-                                } label: {
-                                    Label("批量导出", systemImage: "square.and.arrow.up")
-                                }
-                                .disabled(state.selectedSamples.isEmpty)
-                                .help("批量导出 (⇧⌘E)")
-                            }
-                            ToolbarItem(id: "inspector") {
-                                Button {
-                                    inspectorVisible.toggle()
-                                } label: {
-                                    Label("检查器", systemImage: "sidebar.right")
-                                }
-                                .keyboardShortcut("i", modifiers: [.option, .command])
-                                .help("显示或隐藏检查器 (⌥⌘I)")
-                            }
-                        }
+                        .frame(minWidth: 475, idealWidth: 680)
+                    if inspectorVisible {
+                        InspectorView(state: state)
+                            .frame(minWidth: 300, idealWidth: 316, maxWidth: 360)
+                    }
                 }
-                .navigationSplitViewStyle(.balanced)
+                .navigationTitle(state.viewMode == .grid ? "拼图" : state.activeSample?.displayName ?? "OpenBLT2")
+                .navigationSubtitle("已选 \(state.selectedSamples.count) / \(state.samples.count)")
+                .toolbar(id: "Workspace") {
+                    ToolbarItem(id: "samples", placement: .navigation) {
+                        Button {
+                            sidebarVisible.toggle()
+                        } label: {
+                            Label("样本列表", systemImage: "sidebar.left")
+                        }
+                        .keyboardShortcut("s", modifiers: [.control, .command])
+                        .help("显示或隐藏样本列表 (⌃⌘S)")
+                    }
+                    ToolbarItem(id: "open", placement: .navigation) {
+                        Button {
+                            state.presentOpenPanel()
+                        } label: {
+                            Label("添加样本", systemImage: "folder.badge.plus")
+                        }.help("添加样本或文件夹 (⌘O)")
+                    }
+                    ToolbarItem(id: "export") {
+                        Button {
+                            state.showBatchOptions()
+                        } label: {
+                            Label("批量导出", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(state.selectedSamples.isEmpty)
+                        .help("批量导出 (⇧⌘E)")
+                    }
+                    ToolbarItem(id: "inspector") {
+                        Button {
+                            inspectorVisible.toggle()
+                        } label: {
+                            Label("检查器", systemImage: "sidebar.right")
+                        }
+                        .keyboardShortcut("i", modifiers: [.option, .command])
+                        .help("显示或隐藏检查器 (⌥⌘I)")
+                    }
+                }
             }
         }
         .frame(minWidth: 1000, minHeight: 600)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(.background)
         .disabled(state.isBusy)
         .overlay {
             if isDropTargeted {
@@ -125,142 +134,80 @@ struct ContentView: View {
             Text(state.errorMessage ?? "")
         }
     }
-
-}
-
-private struct CompactAction: ButtonStyle {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        let ink = scheme == .dark ? Color.white : Color.black
-        configuration.label
-            .font(.callout)
-            .foregroundStyle(ink.opacity(enabled ? 0.92 : 0.45))
-            .frame(maxWidth: .infinity, minHeight: 24)
-            .background(ink.opacity(configuration.isPressed ? 0.20 : 0.08), in: Capsule())
-            .contentShape(Capsule())
-    }
-}
-
-private struct WorkspaceHUD: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) var solid
-    @Environment(\.colorSchemeContrast) var contrast
-    func body(content: Content) -> some View {
-        content
-            .background(.thickMaterial, in: Capsule())
-            .background(Color(nsColor: .windowBackgroundColor).opacity(solid ? 1 : 0.86), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(contrast == .increased ? 0.40 : 0.14)))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-    }
-}
-
-extension View {
-    fileprivate func workspaceHUD() -> some View { modifier(WorkspaceHUD()) }
-}
-
-private struct WorkspaceCard<Content: View>: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) var contrast
-    let title: String
-    @ViewBuilder let content: Content
-    init(_ title: String = "", @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        VStack(alignment: .leading, spacing: 8) {
-            if !title.isEmpty { Text(title).font(.headline) }
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .foregroundStyle(scheme == .dark ? Color(white: 0.95) : Color(white: 0.10))
-        .background(scheme == .dark ? Color(white: 0.185) : Color(white: 0.978), in: shape)
-        .overlay(shape.strokeBorder(.primary.opacity(contrast == .increased ? 0.30 : 0.11)))
-    }
 }
 
 // MARK: - Left Sidebar
 struct SidebarView: View {
-    @Environment(\.colorScheme) private var scheme
     @ObservedObject var state: AppState
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("样本列表")
-                    .foregroundStyle(scheme == .dark ? Color.white : Color.black)
-                    .font(.headline)
-                Spacer()
-                Button {
-                    state.presentOpenPanel()
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title3)
+        VStack(spacing: 16) {
+            VStack(spacing: 12) {
+                HStack {
+                    Text("样本").font(.headline)
+                    Text("\(state.selectedSampleIDs.count)/\(state.samples.count)")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("已选 \(state.selectedSampleIDs.count) 个，共 \(state.samples.count) 个")
+                    Spacer(minLength: 4)
+                    Button {
+                        state.presentOpenPanel()
+                    } label: {
+                        Label("添加样本", systemImage: "plus")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .help("添加 BLT2、16 位 TIFF 或实验文件夹 (⌘O)")
                 }
-                .buttonStyle(.borderless)
-                .help("打开 .blt2 文件、16-bit -raw.tif 或实验文件夹 (⌘O)")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-
-            if !state.samples.isEmpty {
                 HStack(spacing: 8) {
-                    Button(state.selectedSampleIDs.count == state.samples.count ? "取消全选" : "全选") {
+                    CapsuleAction(state.selectedSampleIDs.count == state.samples.count ? "取消全选" : "全选") {
                         state.toggleSelectAll()
                     }
-                    .controlSize(.small)
-                    Text("已选 \(state.selectedSampleIDs.count)/\(state.samples.count)")
-                        .font(.caption)
-                        .foregroundStyle(scheme == .dark ? Color(white: 0.80) : Color(white: 0.32))
-                    Spacer()
-                    Button("清空") {
+                    Button(role: .destructive) {
                         state.clearAllSamples()
+                    } label: {
+                        Text("清空").frame(maxWidth: .infinity)
                     }
-                    .controlSize(.small)
-                    .foregroundStyle(.red)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .help("从工作区移除所有样本，保留原文件")
                 }
-                .buttonStyle(CompactAction())
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
             }
+            .padding(14)
+            .workspaceSurface()
 
-            Divider()
-
-            Group {
-                List {
-                    ForEach(state.samples) { sample in
-                        SampleRow(
-                            sample: sample,
-                            isActive: state.activeSample?.id == sample.id,
-                            isChecked: state.selectedSampleIDs.contains(sample.id),
-                            onToggleCheck: {
-                                if state.selectedSampleIDs.contains(sample.id) {
-                                    state.selectedSampleIDs.remove(sample.id)
-                                } else {
-                                    state.selectedSampleIDs.insert(sample.id)
-                                }
-                                state.scheduleGridRender(debounceMs: 0)
-                            },
-                            onSelect: {
-                                state.activeSampleID = sample.id
-                            },
-                            onRemove: {
-                                state.removeSample(sample.id)
-                            }
-                        )
-                    }
-                }
-                .listStyle(.sidebar)
+            List(state.samples) { sample in
+                SampleRow(
+                    sample: sample,
+                    isActive: state.activeSample?.id == sample.id,
+                    isChecked: state.selectedSampleIDs.contains(sample.id),
+                    onToggleCheck: {
+                        if state.selectedSampleIDs.contains(sample.id) {
+                            state.selectedSampleIDs.remove(sample.id)
+                        } else {
+                            state.selectedSampleIDs.insert(sample.id)
+                        }
+                        state.scheduleGridRender(debounceMs: 0)
+                    },
+                    onSelect: { state.activeSampleID = sample.id },
+                    onRemove: { state.removeSample(sample.id) }
+                )
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .padding(.vertical, 6)
+            .workspaceSurface()
         }
-
+        .padding(12)
+        .background(.background)
     }
 }
 
 struct SampleRow: View {
-    @Environment(\.colorScheme) private var scheme
     let sample: BLT2Sample
     let isActive: Bool
     let isChecked: Bool
@@ -270,51 +217,47 @@ struct SampleRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Button(action: onToggleCheck) {
-                Image(systemName: isChecked ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(isChecked ? Color.accentColor : .secondary)
+            Toggle("选择 \(sample.displayName) 用于拼图和导出", isOn: Binding(
+                get: { isChecked },
+                set: { if $0 != isChecked { onToggleCheck() } }
+            ))
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+
+            Button(action: onSelect) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(sample.displayName)
+                            .font(.body.weight(isActive ? .semibold : .regular))
+                            .foregroundStyle(isActive ? Color.accentColor : .primary)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Text(sample.sourceFormat)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                    let peak = "峰值 \(sample.lumActualMax.formatted())"
+                    let exposure = sample.exposureMs == nil ? "" : " · \(sample.formattedExposure)"
+                    Text(peak + exposure)
+                        .font(.footnote.monospacedDigit())
+                        .minimumScaleFactor(0.91)
+                        .foregroundStyle(.secondary)
+                        .help(peak + exposure)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(sample.displayName)
-                        .foregroundStyle(scheme == .dark ? Color.white : Color.black)
-                        .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
-                        .lineLimit(1)
-                    Spacer()
-                    Text(sample.sourceFormat)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(
-                            sample.sourceFormat == "BLT2" ? Color.blue.opacity(0.15) : Color.green.opacity(0.15)
-                        )
-                        .foregroundStyle(scheme == .dark ? Color(white: 0.92) : Color(white: 0.20))
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                }
-                HStack(spacing: 6) {
-                    Text("峰值 \(sample.lumActualMax)")
-                        .font(.caption2)
-                        .foregroundStyle(scheme == .dark ? Color(white: 0.78) : Color(white: 0.34))
-                    if sample.exposureMs != nil {
-                        Text("· \(sample.formattedExposure)")
-                            .font(.caption2)
-                            .foregroundStyle(scheme == .dark ? Color(white: 0.78) : Color(white: 0.34))
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onSelect)
+            .accessibilityAddTraits(isActive ? .isSelected : [])
+            .help(sample.url.lastPathComponent)
         }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 4)
-        .background(isActive ? Color.accentColor.opacity(0.15) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 10)
+        .background(Color.accentColor.opacity(isActive ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 12))
         .contextMenu {
-            Button("在访达中显示") {
-                NSWorkspace.shared.activateFileViewerSelecting([sample.url])
-            }
+            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([sample.url]) }
             Divider()
             Button("从列表移除", role: .destructive, action: onRemove)
         }
@@ -338,9 +281,8 @@ struct CenterWorkspaceView: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            Divider()
+            .controlSize(.large)
+            .frame(minHeight: 56)
             if state.viewMode == .single {
                 SingleViewerPane(state: state)
                 HStack(spacing: 10) {
@@ -388,49 +330,39 @@ struct CenterWorkspaceView: View {
             } else {
                 GridViewerPane(state: state)
             }
-            Divider()
             StatusFooterView(state: state)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .background(.background)
     }
 }
 
 struct EmptyCanvasView: View {
     @ObservedObject var state: AppState
+
     var body: some View {
-        WorkspaceCard {
-            VStack(spacing: 18) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().interpolation(.high).frame(width: 84, height: 84)
-                    .accessibilityHidden(true)
-                VStack(spacing: 6) {
-                    Text("OpenBLT2").font(.title2.bold())
-                    Text("拖入活体成像文件或实验文件夹，查看发光信号与明场叠图。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                HStack(spacing: 10) {
-                    Button {
+        VStack(spacing: 24) {
+            BrandHeader(subtitle: "查看发光信号与明场叠图，调整色标并测量 ROI。")
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    CapsuleAction("打开文件…", systemImage: "doc.badge.plus", primary: true) {
                         state.presentOpenPanel()
-                    } label: {
-                        Label("打开文件…", systemImage: "doc.badge.plus").frame(maxWidth: .infinity)
-                    }.buttonStyle(.borderedProminent)
-                    Button {
+                    }
+                    CapsuleAction("打开文件夹…", systemImage: "folder") {
                         state.presentOpenPanel(foldersOnly: true)
-                    } label: {
-                        Label("打开文件夹…", systemImage: "folder").frame(maxWidth: .infinity)
-                    }.buttonStyle(.bordered)
-                }
-                .buttonBorderShape(.capsule).controlSize(.large).frame(maxWidth: 420)
-                HStack {
-                    ForEach([".blt2", "16-bit TIFF"], id: \.self) { type in
-                        Text(type).font(.caption.monospaced()).foregroundStyle(.secondary)
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(.primary.opacity(0.06), in: Capsule())
                     }
                 }
+                .controlSize(.large)
+                Text("也可拖入 BLT2、16 位 TIFF 或实验文件夹")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
-            .padding(16).frame(maxWidth: .infinity)
-        }.frame(maxWidth: 620).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(20)
+            .workspaceSurface()
+        }
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -444,16 +376,19 @@ struct SingleViewerPane: View {
                     if state.settings.displayMode == .cutout {
                         CheckerboardBackground()
                     } else {
-                        Color(white: state.settings.colorbarTheme == .white ? 0.94 : 0.08)
+                        Color(white: state.settings.colorbarTheme == .black ? 0.06 : 0.96)
                     }
 
                     if let cgImg = state.activeCGImage, let sample = state.activeSample {
                         let crop = state.settings.cropPixelRect(width: sample.width, height: sample.height)
+                        // Keep the whole image inside the rounded canvas, even at the scroll limits.
+                        let inset: CGFloat = 12
+                        let viewport = CGSize(
+                            width: max(geo.size.width - 2 * inset, 1),
+                            height: max(geo.size.height - 2 * inset, 1)
+                        )
                         let fitSize = aspectFitSize(
-                            imgW: CGFloat(cgImg.width),
-                            imgH: CGFloat(cgImg.height),
-                            container: CGSize(
-                                width: max(geo.size.width - 24, 100), height: max(geo.size.height - 24, 100))
+                            imgW: CGFloat(cgImg.width), imgH: CGFloat(cgImg.height), container: viewport
                         )
                         let displaySize = CGSize(
                             width: fitSize.width * state.zoomScale, height: fitSize.height * state.zoomScale)
@@ -511,28 +446,15 @@ struct SingleViewerPane: View {
                                             }
                                     )
                             }
-                            .frame(
-                                minWidth: geo.size.width,
-                                minHeight: geo.size.height
-                            )
+                            .frame(minWidth: viewport.width, minHeight: viewport.height)
                         }
+                        .padding(inset)
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
-
-            if state.settings.showColorbarInPreview, let barImg = state.colorbarCGImage {
-                Divider()
-                VStack {
-                    Image(decorative: barImg, scale: 1.0)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: 100, maxHeight: .infinity)
-                        .padding(8)
-                }
-                .frame(width: 116)
-                .background(state.settings.colorbarTheme == .black ? Color(white: 0.05) : Color.white)
-            }
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            PreviewScale(state: state)
         }
     }
 
@@ -556,22 +478,38 @@ struct ROIOverlayShape: View {
             width: roi.pixelRect.width * sx,
             height: roi.pixelRect.height * sy
         )
-        ZStack {
-            if roi.shape == .ellipse {
-                Ellipse()
-                    .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                    .background(Ellipse().fill(Color.yellow.opacity(0.10)))
-                    .frame(width: max(r.width, 1), height: max(r.height, 1))
-                    .position(x: r.midX, y: r.midY)
-            } else {
-                Rectangle()
-                    .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                    .background(Rectangle().fill(Color.yellow.opacity(0.10)))
-                    .frame(width: max(r.width, 1), height: max(r.height, 1))
-                    .position(x: r.midX, y: r.midY)
+        let shape = roi.shape == .ellipse ? AnyShape(Ellipse()) : AnyShape(Rectangle())
+        shape
+            .stroke(.black.opacity(0.8), lineWidth: 3)
+            .overlay(shape.stroke(.yellow, style: StrokeStyle(lineWidth: 2, dash: [5, 3])))
+            .frame(width: max(r.width, 1), height: max(r.height, 1))
+            .position(x: r.midX, y: r.midY)
+            .allowsHitTesting(false)
+    }
+}
+
+/// The renderer determines tick colors, independently of the system appearance.
+private struct PreviewScale: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        if state.settings.showColorbarInPreview, let image = state.colorbarCGImage {
+            let black = state.settings.colorbarTheme == .black
+            VStack(spacing: 6) {
+                if state.viewMode == .grid {
+                    Text("全组统一标尺").font(.footnote.weight(.semibold))
+                        .foregroundStyle(black ? .white : .black)
+                }
+                Image(decorative: image, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 100, maxHeight: .infinity)
             }
+            .frame(width: 100)
+            .padding(.vertical, 12)
+            .background(black ? Color.black : Color.white, in: RoundedRectangle(cornerRadius: 20))
+            .padding(.leading, 8)
         }
-        .allowsHitTesting(false)
     }
 }
 
@@ -606,10 +544,10 @@ struct GridViewerPane: View {
                                     Image(decorative: img, scale: 1.0)
                                         .resizable()
                                         .aspectRatio(contentMode: .fit)
-                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        .padding(3)
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 4)
-                                                .stroke(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .strokeBorder(
                                                     state.activeSample?.id == sample.id
                                                         ? Color.accentColor : Color.clear, lineWidth: 2)
                                         )
@@ -627,29 +565,13 @@ struct GridViewerPane: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(10)
+                    .padding(12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(state.settings.colorbarTheme == .black ? Color(white: 0.06) : Color(white: 0.96))
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
-
-            if state.settings.showColorbarInPreview, let barImg = state.colorbarCGImage {
-                Divider()
-                VStack {
-                    Text("全组统一标尺")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(state.settings.colorbarTheme == .black ? .white : .black)
-                        .padding(.top, 8)
-                    Image(decorative: barImg, scale: 1.0)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: 100, maxHeight: .infinity)
-                        .padding(.horizontal, 6)
-                        .padding(.bottom, 8)
-                }
-                .frame(width: 116)
-                .background(state.settings.colorbarTheme == .black ? Color(white: 0.05) : Color.white)
-            }
+            PreviewScale(state: state)
         }
     }
 }
@@ -657,77 +579,73 @@ struct GridViewerPane: View {
 struct StatusFooterView: View {
     @ObservedObject var state: AppState
 
+    private func warning(_ title: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .font(.footnote.weight(.medium))
+        .fixedSize()
+    }
+
     var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 8) {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if let sample = state.activeSample {
                     Text(sample.metadataSummary)
-                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .help(sample.metadataSummary)
                 } else {
-                    Text("就绪")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("就绪").foregroundStyle(.secondary)
                 }
-
+                Spacer(minLength: 0)
                 if state.hasMixedExposuresInSelection && state.selectedSamples.count > 1 {
-                    Text(state.selectedSamples.contains { $0.exposureMs == nil } ? "曝光信息不全" : "曝光时长不一")
-                        .font(.caption2)
-                        .fixedSize()
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.orange.opacity(0.18))
-                        .foregroundStyle(.orange)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .help("当前勾选小鼠的自动曝光时间不同，原始 Counts 受曝光时长影响，比较绝对强度时请注意结合曝光时间解读。")
+                    warning(state.selectedSamples.contains { $0.exposureMs == nil } ? "曝光信息不全" : "曝光时长不一")
+                        .help("已选样本的曝光时间不同或信息不全。比较原始计数时请结合曝光时间解读。")
                 }
-
                 if state.settings.useUnifiedScale && state.isClipped {
-                    Text("超出上限").font(.caption2).foregroundStyle(.orange).fixedSize()
+                    warning("超出上限")
                         .help("有像素超出显示上限，原始计数保持不变。")
                 }
-                Spacer()
-
                 if let hover = state.hoverCoord {
                     Text("(\(hover.x), \(hover.y)) Raw: \(hover.raw)")
-                        .font(.caption.monospacedDigit())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .fixedSize()
+                        .layoutPriority(1)
                 }
-
             }
             if state.viewMode == .single, let stats = state.activeROIStats {
                 HStack(spacing: 8) {
-                    Text(
-                        String(
-                            format: "总计 %.0f · 超阈值和 %.0f · 均值 %.1f · 峰值 %d · %d px",
-                            stats.totalCounts, stats.netTotalAboveMin, stats.mean, stats.maxVal, stats.pixelCount)
-                    )
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.primary)
-                    Button("复制表格") {
-                        state.copyROICSVToClipboard()
+                    let totals = String(format: "总计 %.0f · 超阈值和 %.0f", stats.totalCounts, stats.netTotalAboveMin)
+                    let detail = String(format: "均值 %.1f · 峰值 %d · %d px", stats.mean, stats.maxVal, stats.pixelCount)
+                    ViewThatFits(in: .horizontal) {
+                        Text(totals + " · " + detail).fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(totals)
+                            Text(detail)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    .controlSize(.mini)
+                    Spacer(minLength: 0)
+                    Button("复制表格") { state.copyROICSVToClipboard() }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .fixedSize()
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(Color.yellow.opacity(0.18))
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .workspaceSurface()
             } else if let banner = state.statusBanner {
                 Text(banner)
-                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .help(banner)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Color(NSColor.windowBackgroundColor))
+        .font(.footnote.monospacedDigit())
+        .padding(.top, state.viewMode == .grid ? 12 : 2)
     }
 }
 
@@ -776,267 +694,235 @@ struct InspectorView: View {
             Picker("检查器", selection: $tab) {
                 Text("标尺与配色").tag(0)
                 Text("裁切与导出").tag(1)
-            }.labelsHidden().pickerStyle(.segmented).padding(12)
-            Divider()
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.large)
+            .frame(minHeight: 56)
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(spacing: 16) {
                     if tab == 0 {
-                        WorkspaceCard("发光范围") {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Toggle("全组统一标尺", isOn: $state.settings.useUnifiedScale)
-                                    .disabled(state.viewMode == .grid)
-                                    .font(.callout.weight(.medium))
-
-                                Toggle("对数标尺 (Log10)", isOn: $state.settings.useLogScale)
-                                    .font(.caption)
-                                    .onChange(of: state.settings.useLogScale) { _, log in
-                                        if log { state.settings.scaleMin = max(1, state.settings.scaleMin) }
-                                        state.settings.sanitize()
-                                    }
-
-                                HStack {
-                                    Text("下限 Min")
-                                        .font(.caption)
-                                        .frame(width: 58, alignment: .leading)
-                                    TextField("Min", value: safeMinBinding, format: .number)
-                                        .textFieldStyle(.roundedBorder)
-                                        .frame(width: 78)
-                                    Slider(value: safeMinBinding, in: 0...65534, step: 10)
-                                }
-                                .disabled(!state.settings.useUnifiedScale)
-
-                                HStack {
-                                    Text("上限 Max")
-                                        .font(.caption)
-                                        .frame(width: 58, alignment: .leading)
-                                    TextField("Max", value: safeMaxBinding, format: .number)
-                                        .textFieldStyle(.roundedBorder)
-                                        .frame(width: 78)
-                                    Slider(value: safeMaxBinding, in: 1...65535, step: 50)
-                                }
-                                .disabled(!state.settings.useUnifiedScale)
-
-                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                                    Button("700 – 组峰值") {
-                                        state.applyPreset(minVal: 700, maxVal: state.selectedGroupMaxRaw)
-                                    }
-                                    Button("700 – 10,000") {
-                                        state.applyPreset(minVal: 700, maxVal: 10000)
-                                    }
-                                    Button("700 – 15,000") {
-                                        state.applyPreset(minVal: 700, maxVal: 15000)
-                                    }
-                                    Button("700 – 25,000") {
-                                        state.applyPreset(minVal: 700, maxVal: 25000)
-                                    }
-                                }
-                                .buttonStyle(CompactAction())
-                                if !state.settings.useUnifiedScale, let sample = state.activeSample {
-                                    let range = state.settings.effectiveRange(for: sample)
-                                    Text("当前样本范围  \(Int(range.0)) – \(Int(range.1))").font(.caption).foregroundStyle(
-                                        .secondary)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-
-                        WorkspaceCard("伪彩与叠加") {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(FluorescenceColormap.allCases) { cmap in
-                                    Button {
-                                        state.settings.colormap = cmap
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            RoundedRectangle(cornerRadius: 3)
-                                                .fill(cmap.swiftUIGradient)
-                                                .frame(width: 82, height: 14)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 3).stroke(
-                                                        Color.primary.opacity(0.2), lineWidth: 0.5))
-                                            Text(cmap.rawValue)
-                                                .font(.caption)
-                                            Spacer()
-                                            if state.settings.colormap == cmap {
-                                                Image(systemName: "checkmark.circle.fill")
-                                                    .foregroundStyle(Color.accentColor)
-                                                    .font(.caption)
-                                            }
-                                        }
-                                        .padding(.vertical, 2)
-                                        .padding(.horizontal, 4)
-                                        .background(
-                                            state.settings.colormap == cmap
-                                                ? Color.accentColor.opacity(0.12) : Color.clear
-                                        )
-                                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                Divider()
-
-                                Toggle(
-                                    "隐藏不高于下限的信号",
-                                    isOn: Binding(
-                                        get: {
-                                            state.settings.displayMode == .cutout || state.settings.transparentBelowMin
-                                        },
-                                        set: { state.settings.transparentBelowMin = $0 })
-                                )
-                                .disabled(state.settings.displayMode == .cutout)
-                                .font(.caption)
-
-                                HStack {
-                                    Text("不透明度")
-                                        .font(.caption)
-                                        .frame(width: 66, alignment: .leading)
-                                    Slider(value: $state.settings.lumOpacity, in: 0.1...1.0)
-                                    Text("\(Int((state.settings.lumOpacity * 100).rounded()))%")
-                                        .font(.caption.monospacedDigit())
-                                        .frame(width: 36, alignment: .trailing)
-                                }
-
-                                HStack {
-                                    Text("边缘柔化")
-                                        .font(.caption)
-                                        .frame(width: 66, alignment: .leading)
-                                    Slider(value: $state.settings.softEdgeFeather, in: 0.0...0.25)
-                                    Text("\(Int((state.settings.softEdgeFeather * 100).rounded()))%")
-                                        .font(.caption.monospacedDigit())
-                                        .frame(width: 36, alignment: .trailing)
-                                }
-
-                                Divider()
-
-                                Toggle("明场自动窗口", isOn: $state.settings.bfAutoLevel)
-                                    .font(.caption)
-
-                                HStack {
-                                    Text("明场亮度")
-                                        .font(.caption)
-                                        .frame(width: 58, alignment: .leading)
-                                    Slider(value: $state.settings.bfBrightness, in: -0.4...0.4)
-                                }
-
-                                HStack {
-                                    Text("明场对比")
-                                        .font(.caption)
-                                        .frame(width: 58, alignment: .leading)
-                                    Slider(value: $state.settings.bfContrast, in: 0.5...2.5)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-
+                        rangeCard
+                        paletteCard
+                        overlayCard
                     } else {
-                        WorkspaceCard("裁切与标尺样式") {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Button("居中裁黑边") { state.applyCenterCropPreset() }
-                                    Button("重置裁切") { state.resetCrop() }
-                                    Spacer()
-                                }
-                                .buttonStyle(CompactAction())
-
-                                HStack {
-                                    Text("左/右").font(.caption).frame(width: 36, alignment: .leading)
-                                    Slider(value: $state.settings.cropLeft, in: 0...0.40)
-                                    Slider(value: $state.settings.cropRight, in: 0...0.40)
-                                }
-                                HStack {
-                                    Text("上/下").font(.caption).frame(width: 36, alignment: .leading)
-                                    Slider(value: $state.settings.cropTop, in: 0...0.40)
-                                    Slider(value: $state.settings.cropBottom, in: 0...0.40)
-                                }
-
-                                Divider()
-
-                                Picker("标尺底色", selection: $state.settings.colorbarTheme) {
-                                    ForEach(ColorbarTheme.allCases) { t in
-                                        Text(t.rawValue).tag(t)
-                                    }
-                                }
-                                .font(.caption)
-
-                                HStack {
-                                    Text("单位标签").font(.caption)
-                                    TextField("Counts", text: $state.settings.colorbarUnit)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.caption)
-                                }.help("仅修改标注，不改变原始计数或换算单位。")
-
-                                Toggle("科学计数法刻度 (1.5×10⁴)", isOn: $state.settings.scientificNotation)
-                                    .font(.caption)
-
-                                Toggle("右侧预览标尺", isOn: $state.settings.showColorbarInPreview)
-                                    .font(.caption)
-
-                                Toggle("拼图显示样本名", isOn: $state.settings.showSampleTitleInGrid)
-                                    .font(.caption)
-                                Stepper(
-                                    "拼图列数 \(state.settings.gridColumns) 列", value: $state.settings.gridColumns,
-                                    in: 1...10
-                                )
-                                .font(.caption)
-                            }
-                            .padding(.vertical, 4)
-                        }
-
-                        WorkspaceCard("导出 · 300 DPI") {
-                            VStack(spacing: 8) {
-                                Button {
-                                    state.showBatchOptions()
-                                } label: {
-                                    Label(
-                                        "批量导出已选 (\(state.selectedSamples.count) 只)...",
-                                        systemImage: "square.and.arrow.up.on.square.fill"
-                                    )
-                                    .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                                .disabled(state.selectedSamples.isEmpty)
-
-                                HStack(spacing: 6) {
-                                    Button("导出当前图") {
-                                        state.exportCurrentImage(includeColorbar: false)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    Button("当前图+标尺") {
-                                        state.exportCurrentImage(includeColorbar: true)
-                                    }.disabled(state.settings.displayMode == .brightfield)
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(CompactAction())
-                                .disabled(state.activeSample == nil)
-
-                                HStack(spacing: 6) {
-                                    Button("独立标尺 PNG") {
-                                        state.exportStandaloneColorbar()
-                                    }.disabled(state.settings.displayMode == .brightfield)
-                                        .frame(maxWidth: .infinity)
-                                    Button("16-bit 原始 TIFF") {
-                                        state.exportCurrentRaw16TIFF()
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(CompactAction())
-                                .disabled(state.activeSample == nil)
-
-                                Button("直接导出多鼠拼图 PNG (\(state.selectedSamples.count) 只)") {
-                                    state.exportFigureGridNow()
-                                }
-                                .buttonStyle(CompactAction())
-                                .frame(maxWidth: .infinity)
-                                .disabled(state.selectedSamples.isEmpty || !state.settings.useUnifiedScale)
-                            }
-                            .padding(.vertical, 4)
-                        }
+                        cropCard
+                        scaleStyleCard
+                        exportCard
                     }
                 }
-                .padding(14)
-            }.id(tab)
+                .font(.callout)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
+            }
+            .id(tab)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(.background)
+    }
+
+    private var rangeCard: some View {
+        WorkspaceCard("发光范围") {
+            SwitchRow("全组统一标尺", isOn: $state.settings.useUnifiedScale)
+                .disabled(state.viewMode == .grid)
+            SwitchRow("对数标尺 (Log₁₀)", isOn: $state.settings.useLogScale)
+                .onChange(of: state.settings.useLogScale) { _, log in
+                    if log { state.settings.scaleMin = max(1, state.settings.scaleMin) }
+                    state.settings.sanitize()
+                }
+
+            VStack(spacing: 8) {
+                limitRow("下限", value: safeMinBinding, range: 0...65534, step: 10)
+                limitRow("上限", value: safeMaxBinding, range: 1...65535, step: 50)
+            }
+            .disabled(!state.settings.useUnifiedScale)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                CapsuleAction("700 – 组峰值") {
+                    state.applyPreset(minVal: 700, maxVal: state.selectedGroupMaxRaw)
+                }
+                CapsuleAction("700 – 10,000") { state.applyPreset(minVal: 700, maxVal: 10000) }
+                CapsuleAction("700 – 15,000") { state.applyPreset(minVal: 700, maxVal: 15000) }
+                CapsuleAction("700 – 25,000") { state.applyPreset(minVal: 700, maxVal: 25000) }
+            }
+            .monospacedDigit()
+            if !state.settings.useUnifiedScale, let sample = state.activeSample {
+                let range = state.settings.effectiveRange(for: sample)
+                Text("当前样本范围  \(Int(range.0)) – \(Int(range.1))")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func limitRow(_ name: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
+        HStack(spacing: 10) {
+            Text(name)
+            TextField(name, value: value, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .monospacedDigit()
+                .frame(width: 76)
+            // Snap only slider edits. A native tick at each of 6,554 stops obscures the track.
+            Slider(value: Binding(
+                get: { value.wrappedValue },
+                set: { raw in
+                    let steps = ((raw - range.lowerBound) / step).rounded()
+                    value.wrappedValue = min(range.upperBound, range.lowerBound + steps * step)
+                }
+            ), in: range)
+            .accessibilityLabel(name)
+        }
+    }
+
+    private var paletteCard: some View {
+        WorkspaceCard("伪彩") {
+            VStack(spacing: 2) {
+                ForEach(FluorescenceColormap.allCases) { map in
+                    let selected = state.settings.colormap == map
+                    Button {
+                        state.settings.colormap = map
+                    } label: {
+                        HStack(spacing: 10) {
+                            Capsule()
+                                .fill(map.swiftUIGradient)
+                                .frame(width: 78, height: 12)
+                                .overlay(Capsule().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5))
+                            Text(map.rawValue).lineLimit(1)
+                            Spacer(minLength: 0)
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .font(.callout.bold())
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 28)
+                        .background(Color.accentColor.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, -6)
+        }
+    }
+
+    private var overlayCard: some View {
+        WorkspaceCard("叠加与明场") {
+            SwitchRow("隐藏不高于下限的信号", isOn: Binding(
+                get: { state.settings.displayMode == .cutout || state.settings.transparentBelowMin },
+                set: { state.settings.transparentBelowMin = $0 }
+            ))
+            .disabled(state.settings.displayMode == .cutout)
+
+            adjustment("不透明度", value: $state.settings.lumOpacity, range: 0.1...1, percentage: true)
+            adjustment("边缘柔化", value: $state.settings.softEdgeFeather, range: 0...0.25, percentage: true)
+            Divider()
+            SwitchRow("明场自动窗口", isOn: $state.settings.bfAutoLevel)
+            adjustment("明场亮度", value: $state.settings.bfBrightness, range: -0.4...0.4)
+            adjustment("明场对比", value: $state.settings.bfContrast, range: 0.5...2.5)
+        }
+    }
+
+    private func adjustment(
+        _ name: String, value: Binding<Double>, range: ClosedRange<Double>, percentage: Bool = false
+    ) -> some View {
+        HStack {
+            Text(name).frame(width: 56, alignment: .leading)
+            Slider(value: value, in: range).accessibilityLabel(name)
+            if percentage {
+                Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit()
+                    .frame(width: 40, alignment: .trailing)
+            }
+        }
+    }
+
+    private var cropCard: some View {
+        WorkspaceCard("裁切") {
+            HStack {
+                CapsuleAction("居中裁黑边") { state.applyCenterCropPreset() }
+                CapsuleAction("重置裁切") { state.resetCrop() }
+            }
+            HStack {
+                Text("左 / 右")
+                Slider(value: $state.settings.cropLeft, in: 0...0.40).accessibilityLabel("左侧裁切")
+                Slider(value: $state.settings.cropRight, in: 0...0.40).accessibilityLabel("右侧裁切")
+            }
+            HStack {
+                Text("上 / 下")
+                Slider(value: $state.settings.cropTop, in: 0...0.40).accessibilityLabel("上方裁切")
+                Slider(value: $state.settings.cropBottom, in: 0...0.40).accessibilityLabel("下方裁切")
+            }
+        }
+    }
+
+    private var scaleStyleCard: some View {
+        WorkspaceCard("标尺与拼图") {
+            Picker("标尺底色", selection: $state.settings.colorbarTheme) {
+                ForEach(ColorbarTheme.allCases) { theme in Text(theme.rawValue).tag(theme) }
+            }
+            HStack {
+                Text("单位标签")
+                TextField("Counts", text: $state.settings.colorbarUnit)
+                    .textFieldStyle(.roundedBorder)
+            }
+            .help("仅修改标注，不改变原始计数或换算单位。")
+
+            SwitchRow("科学计数法刻度 (1.5×10⁴)", isOn: $state.settings.scientificNotation)
+            SwitchRow("右侧预览标尺", isOn: $state.settings.showColorbarInPreview)
+            SwitchRow("拼图显示样本名", isOn: $state.settings.showSampleTitleInGrid)
+            Stepper("拼图列数  \(state.settings.gridColumns) 列", value: $state.settings.gridColumns, in: 1...10)
+        }
+    }
+
+    private var exportCard: some View {
+        WorkspaceCard("导出 · 300 DPI") {
+            VStack(spacing: 8) {
+                HStack {
+                    CapsuleAction("导出当前图") { state.exportCurrentImage(includeColorbar: false) }
+                    CapsuleAction("当前图＋标尺") { state.exportCurrentImage(includeColorbar: true) }
+                        .disabled(state.settings.displayMode == .brightfield)
+                }
+                HStack {
+                    CapsuleAction("独立标尺 PNG") { state.exportStandaloneColorbar() }
+                        .disabled(state.settings.displayMode == .brightfield)
+                    CapsuleAction("16-bit 原始 TIFF") { state.exportCurrentRaw16TIFF() }
+                }
+            }
+            .disabled(state.activeSample == nil)
+            CapsuleAction("导出拼图 PNG（\(state.selectedSamples.count) 个样本）") {
+                state.exportFigureGridNow()
+            }
+            .disabled(state.selectedSamples.isEmpty || !state.settings.useUnifiedScale)
+            CapsuleAction("批量导出已选样本…", systemImage: "square.and.arrow.up", primary: true) {
+                state.showBatchOptions()
+            }
+            .controlSize(.large)
+            .disabled(state.selectedSamples.isEmpty)
+        }
+    }
+}
+
+private struct SwitchRow: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    init(_ title: String, isOn: Binding<Bool>) {
+        self.title = title
+        _isOn = isOn
+    }
+
+    var body: some View {
+        HStack {
+            Text(title).accessibilityHidden(true)
+            Spacer()
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(.green)
+        }
     }
 }
 
@@ -1045,11 +931,14 @@ struct BatchExportSheet: View {
 
     var body: some View {
         let count = state.selectedSamples.count
-        VStack(alignment: .leading, spacing: 14) {
-            Text("批量导出 \(count) 只小鼠")
-                .font(.title3.weight(.semibold))
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("批量导出").font(.title2.bold())
+                Spacer()
+                Text("已选 \(count) 个样本").foregroundStyle(.secondary)
+            }
 
-            Toggle(
+            SwitchRow(
                 "全组统一标尺导出（\(Int(state.settings.scaleMin))–\(Int(state.settings.scaleMax))）",
                 isOn: $state.batchOptions.forceUnifiedScale
             )
@@ -1066,12 +955,11 @@ struct BatchExportSheet: View {
             }
 
             if !state.batchOptions.forceUnifiedScale {
-                Text("当前按各样本独立标尺导出，已自动关闭「多鼠拼图」和「共用标尺」，避免不同标尺混用。")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                Label("各样本使用独立标尺，已关闭拼图和共用标尺导出。", systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
+            WorkspaceCard("导出内容") {
                 Toggle("每只小鼠明场叠加图 (*_overlay.png)", isOn: $state.batchOptions.exportOverlay)
                 Toggle("每只小鼠带独立标尺叠图 (*_with_scale.png)", isOn: $state.batchOptions.exportOverlayWithScale)
                 Toggle("透明发光层 (*_cutout.png)", isOn: $state.batchOptions.exportCutout)
@@ -1088,20 +976,28 @@ struct BatchExportSheet: View {
                 Button("取消") {
                     state.showBatchExportSheet = false
                 }
-                Button("选择目录并开始导出...") {
+                .keyboardShortcut(.cancelAction)
+                Button("选择目录并开始导出…") {
                     state.runBatchExport()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(count == 0 || !state.batchOptions.hasOutput)
             }
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
         }
-        .padding(20)
+        .padding(24)
         .frame(width: 470)
+        .background(.background)
     }
 }
 
 struct CheckerboardBackground: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let light = Color(white: scheme == .dark ? 0.30 : 0.92)
+        let dark = Color(white: scheme == .dark ? 0.22 : 0.80)
         Canvas { ctx, size in
             let sq: CGFloat = 12
             let cols = Int(ceil(size.width / sq))
@@ -1111,7 +1007,7 @@ struct CheckerboardBackground: View {
                     let isLight = (r + c).isMultiple(of: 2)
                     ctx.fill(
                         Path(CGRect(x: CGFloat(c) * sq, y: CGFloat(r) * sq, width: sq, height: sq)),
-                        with: .color(isLight ? Color(white: 0.92) : Color(white: 0.80))
+                        with: .color(isLight ? light : dark)
                     )
                 }
             }
