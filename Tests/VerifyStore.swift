@@ -26,7 +26,19 @@ struct VerifyStore {
         precondition(rollback.access(at: halfway) == .expired)
         var future = blank
         future.merge(trial)
-        precondition(future.access(at: first.addingTimeInterval(-1)) == .expired)
+        for offset in [-300.0, -1.0, 0.0, 60.0] {
+            let now = first.addingTimeInterval(offset)
+            let access = future.access(at: now)
+            precondition(access == .trial(until: end) && access.allowsWork(at: now))
+        }
+        var restored = try JSONDecoder().decode(StoreRecord.self, from: JSONEncoder().encode(future))
+        restored.merge(trial)
+        precondition(restored.access(at: halfway) == .trial(until: end))
+        var largeSkew = blank
+        largeSkew.merge(trial)
+        precondition(largeSkew.access(at: first.addingTimeInterval(-301)) == .expired)
+        precondition(!StoreAccess.trial(until: end).allowsWork(at: first.addingTimeInterval(-301)))
+        precondition(future.access(at: end) == .expired)
         precondition(record.access(at: end.addingTimeInterval(-1)).allowsWork(at: end.addingTimeInterval(-1)))
         precondition(record.access(at: end) == .expired)
         record.merge(trial)

@@ -37,7 +37,7 @@ struct BLT2Frame: Sendable {
     let pixels: [UInt16]  // top-to-bottom row-major
 }
 
-struct BLT2Sample: Identifiable, Sendable {
+struct BLT2Sample: Identifiable, Sendable, Equatable {
     let id: UUID
     let url: URL
     let sourceFormat: String  // "BLT2" or "TIFF"
@@ -57,6 +57,7 @@ struct BLT2Sample: Identifiable, Sendable {
     let lumActualMax: UInt16
     let exposureMs: UInt32?
     let bfExposureMs: UInt32?
+    var retainedBrightfield = false
 
     var pixelBytes: Int { (luminescence.count + (brightfield?.count ?? 0)) * 2 }
 
@@ -116,7 +117,7 @@ enum BLT2Parser {
             .trimmingCharacters(in: CharacterSet(charactersIn: "() \t\r\n"))
     }
 
-    static func parseBLT2(url: URL) throws -> BLT2Sample {
+    static func parseBLT2(url: URL, id: UUID = UUID()) throws -> BLT2Sample {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard data.count >= globalHeaderSize + frameHeaderSize else {
             throw BLT2ParseError.fileTooSmall
@@ -241,7 +242,7 @@ enum BLT2Parser {
         let natLumMax = validRange ? UInt16(lumFrame.displayMax) : max(lumMax, natLumMin + 1)
 
         return BLT2Sample(
-            id: UUID(),
+            id: id,
             url: url,
             sourceFormat: "BLT2",
             displayName: url.deletingPathExtension().lastPathComponent,
@@ -284,7 +285,9 @@ enum BLT2Parser {
         return matches.count == 1 ? matches.first : nil
     }
 
-    static func parseTIFFPair(rawURL: URL, brightfieldURL: URL? = nil) throws -> BLT2Sample {
+    static func parseTIFFPair(
+        rawURL: URL, brightfieldURL: URL? = nil, previous: BLT2Sample? = nil
+    ) throws -> BLT2Sample {
         guard !rawURL.lastPathComponent.lowercased().contains("brightfield") else {
             throw BLT2ParseError.unsupportedTIFF("请选择发光原图，明场图仅用于叠加。")
         }
@@ -295,7 +298,7 @@ enum BLT2Parser {
         var natMin: UInt16 = lumMin
         var natMax: UInt16 = max(lumMax, min(lumMin, 65534) + 1)
         let fname = rawURL.lastPathComponent
-        if let regex = try? NSRegularExpression(pattern: #"-raw\[(\d+),(\d+)\]"#),
+        if let regex = try? NSRegularExpression(pattern: #"-raw\[(\d+),(\d+)\]"#, options: .caseInsensitive),
             let match = regex.firstMatch(in: fname, range: NSRange(fname.startIndex..., in: fname)),
             let r1 = Range(match.range(at: 1), in: fname),
             let r2 = Range(match.range(at: 2), in: fname),
@@ -307,13 +310,26 @@ enum BLT2Parser {
             natMax = v2
         }
 
-        let resolvedBFURL =
-            brightfieldURL
-            ?? matchingBrightfield(
-                for: rawURL,
-                among: (try? FileManager.default.contentsOfDirectory(
-                    at: rawURL.deletingLastPathComponent(),
-                    includingPropertiesForKeys: nil)) ?? [])
+        var resolvedBFURL = brightfieldURL
+        if resolvedBFURL == nil {
+            do {
+                let siblings = try FileManager.default.contentsOfDirectory(
+                    at: rawURL.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+                resolvedBFURL = matchingBrightfield(for: rawURL, among: siblings)
+            } catch {
+                // A single-file sandbox grant may exclude listing the parent directory.
+                // Never reuse anatomy for changed data or a genuinely missing companion.
+                let e = error as NSError
+                let denied = (error as? CocoaError)?.code == .fileReadNoPermission ||
+                    (e.domain == NSPOSIXErrorDomain && (e.code == Int(EACCES) || e.code == Int(EPERM)))
+                if denied, var prior = previous, prior.brightfield != nil,
+                   prior.url.standardizedFileURL == rawURL.standardizedFileURL,
+                   prior.width == w, prior.height == h, prior.luminescence == lumPixels {
+                    prior.retainedBrightfield = true
+                    return prior
+                }
+            }
+        }
 
         var bfPixels: [UInt16]? = nil
         var bfMin: UInt16 = 0
@@ -329,10 +345,10 @@ enum BLT2Parser {
         }
 
         let cleanName = rawURL.deletingPathExtension().lastPathComponent
-            .replacingOccurrences(of: "-In vivo luminescence", with: "")
+            .replacingOccurrences(of: "-In vivo luminescence", with: "", options: .caseInsensitive)
 
         return BLT2Sample(
-            id: UUID(),
+            id: previous?.id ?? UUID(),
             url: rawURL,
             sourceFormat: "TIFF",
             displayName: cleanName,
@@ -354,8 +370,45 @@ enum BLT2Parser {
         )
     }
 
-    private static func tiffSource(_ url: URL) throws -> CGImageSource {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+    // ImageIO can expose signed integers as an unsigned CGImage. Check the source
+    // directory before using its decoded samples for quantitative measurements.
+    private static func hasUnsignedSamples(_ data: Data) -> Bool {
+        guard data.count >= 8 else { return false }
+        let little = data[0] == 0x49
+        guard (little || data[0] == 0x4d), data[1] == data[0] else { return false }
+        func integer(_ offset: Int, _ size: Int) -> Int? {
+            guard offset >= 0, offset <= data.count - size else { return nil }
+            var value: UInt64 = 0
+            for i in 0..<size {
+                let byte = data[offset + (little ? size - 1 - i : i)]
+                value = (value << 8) | UInt64(byte)
+            }
+            return Int(exactly: value)
+        }
+        let bigTIFF = integer(2, 2) == 43
+        if bigTIFF {
+            guard integer(4, 2) == 8, integer(6, 2) == 0 else { return false }
+        } else if integer(2, 2) != 42 {
+            return false
+        }
+        let offsetSize = bigTIFF ? 8 : 4
+        let countSize = bigTIFF ? 8 : 2
+        let entrySize = bigTIFF ? 20 : 12
+        guard let directory = integer(offsetSize, offsetSize), directory >= 2 * offsetSize,
+              let count = integer(directory, countSize),
+              count <= (data.count - directory - countSize) / entrySize else { return false }
+        for i in 0..<count {
+            let entry = directory + countSize + i * entrySize
+            guard integer(entry, 2) == 339 else { continue } // SampleFormat defaults to unsigned when absent.
+            guard integer(entry + 2, 2) == 3, integer(entry + 4, offsetSize) == 1,
+                  integer(entry + 4 + offsetSize, 2) == 1 else { return false }
+        }
+        return true
+    }
+
+    private static func tiffSource(_ url: URL, quantitative: Bool = false) throws -> CGImageSource {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
             (CGImageSourceGetType(src) as String?) == UTType.tiff.identifier,
             CGImageSourceGetCount(src) == 1,
             let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
@@ -366,12 +419,15 @@ enum BLT2Parser {
         else {
             throw BLT2ParseError.unsupportedTIFF("需要单页、正向且不超过 3200 万像素的 TIFF。")
         }
+        if quantitative && !hasUnsignedSamples(data) {
+            throw BLT2ParseError.unsupportedTIFF("定量仅支持无符号 16 位灰度原图，请检查 TIFF 像素类型。")
+        }
         return src
     }
 
     /// Strict 16-bit single-component unsigned monochrome TIFF loader (rejects 8-bit/RGB rendered TIFFs)
     private static func loadStrict16BitGrayscaleTIFF(from url: URL) throws -> ([UInt16], Int, Int) {
-        let src = try tiffSource(url)
+        let src = try tiffSource(url, quantitative: true)
         guard let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil),
             CGImageSourceGetStatusAtIndex(src, 0) == .statusComplete
         else {
@@ -428,6 +484,8 @@ enum BLT2Parser {
         }
         let src = try tiffSource(url)
         guard let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil),
+            // Never reinterpret rejected 16-bit gray data as an 8-bit display image.
+            !(cgImage.bitsPerComponent == 16 && cgImage.colorSpace?.model == .monochrome),
             CGImageSourceGetStatusAtIndex(src, 0) == .statusComplete
         else {
             throw BLT2ParseError.unsupportedTIFF(url.lastPathComponent)
@@ -473,7 +531,9 @@ enum BLT2Parser {
         return (lo, hi)
     }
 
-    static func discoverAndLoad(urls: [URL], availableBytes: Int = 1_073_741_824) -> ([BLT2Sample], [String]) {
+    static func discoverAndLoad(
+        urls: [URL], availableBytes: Int = 1_073_741_824, replacing existing: [String: BLT2Sample] = [:]
+    ) -> ([BLT2Sample], [String]) {
         let granted = urls.filter { $0.startAccessingSecurityScopedResource() }
         defer { granted.forEach { $0.stopAccessingSecurityScopedResource() } }
         var budget = availableBytes
@@ -498,7 +558,7 @@ enum BLT2Parser {
                     let ext = $0.pathExtension.lowercased()
                     return (ext == "tif" || ext == "tiff")
                         && ($0.lastPathComponent.lowercased().contains("-raw")
-                            || $0.lastPathComponent.lowercased().hasSuffix("_luminescence_raw16.tif"))
+                            || $0.deletingPathExtension().lastPathComponent.lowercased().hasSuffix("_luminescence_raw16"))
                 }
                 targetFiles.append(contentsOf: rawTifs)
             }
@@ -529,24 +589,32 @@ enum BLT2Parser {
         var errors: [String] = []
         var seen = Set<String>()
 
+        targetFiles = targetFiles.filter { seen.insert($0.standardizedFileURL.path).inserted }
         let pairs = targetFiles.compactMap { matchingBrightfield(for: $0, among: targetFiles) }
         let companions = Set(pairs)
         for file in targetFiles where !companions.contains(file) {
             let path = file.standardizedFileURL.path
-            guard seen.insert(path).inserted else { continue }
+            let previous = existing[path]
             do {
                 let sample = try autoreleasepool {
                     if file.pathExtension.lowercased() == "blt2" {
-                        return try parseBLT2(url: file)
+                        return try parseBLT2(url: file, id: previous?.id ?? UUID())
                     }
-                    return try parseTIFFPair(rawURL: file, brightfieldURL: matchingBrightfield(for: file, among: pairs))
+                    return try parseTIFFPair(
+                        rawURL: file, brightfieldURL: matchingBrightfield(for: file, among: pairs), previous: previous)
                 }
-                budget -= sample.pixelBytes
-                guard budget >= 0 else {
-                    errors.append("已达 1 GiB 图像缓存上限，剩余文件未导入。请分批打开。")
-                    break
+                let cost = sample.pixelBytes - (previous?.pixelBytes ?? 0)
+                guard cost <= budget else {
+                    errors.append("\(file.lastPathComponent)：超出 1 GiB 图像缓存上限，未导入。请分批打开。")
+                    continue
                 }
-                loaded.append(sample)
+                budget -= cost
+                // Reuse the original buffers for unchanged large folders.
+                if let previous, previous == sample {
+                    loaded.append(previous)
+                } else {
+                    loaded.append(sample)
+                }
             } catch {
                 errors.append("\(file.lastPathComponent): \(error.localizedDescription)")
             }

@@ -97,6 +97,38 @@ final class AppState: ObservableObject {
         samples.filter { selectedSampleIDs.contains($0.id) }
     }
 
+    var selectionHasBrightfield: Bool {
+        !selectedSampleIDs.isEmpty && selectedSamples.allSatisfy { $0.brightfield != nil }
+    }
+
+    var canDisplayBrightfield: Bool {
+        viewMode == .grid ? selectionHasBrightfield : activeSample?.brightfield != nil
+    }
+
+    // Retain the preferred mode when switching temporarily to a luminescence-only sample.
+    var displayMode: DisplayMode {
+        get { settings.displayMode.requiresBrightfield && !canDisplayBrightfield ? .luminescence : settings.displayMode }
+        set {
+            guard !newValue.requiresBrightfield || canDisplayBrightfield else { return }
+            settings.displayMode = newValue
+        }
+    }
+
+    var displaySettings: RenderSettings {
+        var snapshot = settings
+        snapshot.displayMode = displayMode
+        return snapshot
+    }
+
+    // The active sidebar row is independent of which samples are checked for the grid.
+    var currentImageSettings: RenderSettings {
+        var snapshot = settings
+        if snapshot.displayMode.requiresBrightfield && activeSample?.brightfield == nil {
+            snapshot.displayMode = .luminescence
+        }
+        return snapshot
+    }
+
     var activeROI: ROIRegion? {
         if shareROIAcrossSamples {
             return sharedROI
@@ -159,62 +191,78 @@ final class AppState: ObservableObject {
         isBusy = true
         busyLabel = "正在解析文件..."
 
-        let existingPaths = Set(samples.map { $0.url.standardizedFileURL.path })
+        let existing = Dictionary(uniqueKeysWithValues: samples.map { ($0.url.standardizedFileURL.path, $0) })
         Task.detached(priority: .userInitiated) {
-            let (loaded, errors) = BLT2Parser.discoverAndLoad(urls: urls, availableBytes: availableBytes)
+            let (loaded, errors) = BLT2Parser.discoverAndLoad(
+                urls: urls, availableBytes: availableBytes, replacing: existing)
             await MainActor.run {
                 self.isBusy = false
                 self.busyLabel = ""
                 guard self.canWork else { return }
-                let fresh = loaded.filter { !existingPaths.contains($0.url.standardizedFileURL.path) }
-                if !fresh.isEmpty {
-                    let wasEmpty = self.samples.isEmpty
-                    let previousMax = self.samples.map { Double($0.lumNativeMax) }.max()
-                    let previousMin = self.samples.map { Double($0.lumNativeMin) }.min()
-                    self.samples.append(contentsOf: fresh)
-                    for s in fresh {
-                        self.selectedSampleIDs.insert(s.id)
-                    }
-                    if wasEmpty, let first = self.samples.first {
-                        self.activeSampleID = first.id
-                        let natMax = self.samples.map { Double($0.lumNativeMax) }.max() ?? 15000.0
-                        self.settings.scaleMin = Double(min(self.samples.map(\.lumNativeMin).min() ?? 0, 65534))
-                        self.settings.scaleMax = min(max(natMax, self.settings.scaleMin + 1), 65535)
-                        self.settings.sanitize()
-                    } else if let firstNew = fresh.first {
-                        self.activeSampleID = firstNew.id
-                        if self.settings.scaleMin == previousMin, self.settings.scaleMax == previousMax {
-                            self.settings.scaleMin = self.samples.map { Double($0.lumNativeMin) }.min() ?? 0
-                            self.settings.scaleMax = self.samples.map { Double($0.lumNativeMax) }.max() ?? 65535
-                            self.settings.sanitize()
-                        }
-                    }
-                    if errors.isEmpty {
-                        self.statusBanner = "已导入 \(fresh.count) 个样本（共 \(self.samples.count) 个）"
-                    } else {
-                        self.statusBanner = "已导入 \(fresh.count) 个样本，另有 \(errors.count) 个文件跳过/失败"
-                        self.errorMessage = "部分文件未导入（共 \(errors.count) 个）：\n" + errors.prefix(5).joined(separator: "\n")
-                    }
-                    if fresh.contains(where: { $0.sourceFormat == "TIFF" && $0.brightfield == nil }) {
-                        self.statusBanner = "未匹配到明场。如需叠图，请同时选择两张 TIFF 或打开所在文件夹。"
-                    }
-                    self.scheduleSingleRender(debounceMs: 0)
-                    self.scheduleColorbarRender()
-                    self.scheduleGridRender(debounceMs: 0)
-                } else if let existing = loaded.first,
-                    let match = self.samples.first(where: {
-                        $0.url.standardizedFileURL == existing.url.standardizedFileURL
-                    })
-                {
-                    self.activeSampleID = match.id
-                    self.statusBanner = "已定位到列表中的样本"
-                } else if !errors.isEmpty {
-                    self.errorMessage = errors.prefix(5).joined(separator: "\n")
-                } else {
-                    self.statusBanner = "未找到新的 .blt2 或 16-bit -raw.tif 文件"
-                }
+                self.applyImport(loaded, errors: errors)
             }
         }
+    }
+
+    private func applyImport(_ loaded: [BLT2Sample], errors: [String]) {
+        // A refreshed file keeps its position, selection and compatible ROI, never its old pixel cache.
+        var messages = errors
+        defer {
+            if !messages.isEmpty {
+                errorMessage = "导入提示（共 \(messages.count) 条）：\n" + messages.prefix(5).joined(separator: "\n")
+            }
+        }
+        guard let first = loaded.first else {
+            statusBanner = errors.isEmpty ? "未找到 .blt2 或 16 位原始 TIFF 文件" : nil
+            return
+        }
+        let indices = Dictionary(uniqueKeysWithValues: samples.indices.map { (samples[$0].id, $0) })
+        let autoRange = samples.isEmpty ||
+            (settings.scaleMin == samples.map(\.lumNativeMin).min().map(Double.init) &&
+             settings.scaleMax == samples.map(\.lumNativeMax).max().map(Double.init))
+        var updated = samples
+        var selected = selectedSampleIDs
+        var fresh: [BLT2Sample] = []
+        var grid = gridImages
+        for sample in loaded {
+            if let index = indices[sample.id] {
+                let old = updated[index]
+                if old.width != sample.width || old.height != sample.height {
+                    if roisBySample.removeValue(forKey: sample.id) != nil {
+                        messages.append("\(sample.displayName)：图像尺寸已改变，已清除原有单图 ROI。")
+                    }
+                }
+                updated[index] = sample
+                grid.removeValue(forKey: sample.id)
+            } else {
+                fresh.append(sample)
+                selected.insert(sample.id)
+            }
+        }
+        roiCache = nil
+        hoverCoord = nil
+        activeCGImage = nil
+        gridImages = grid
+        samples = updated + fresh
+        selectedSampleIDs = selected
+        activeSampleID = fresh.first?.id ?? first.id
+        if autoRange {
+            settings.scaleMin = Double(samples.map(\.lumNativeMin).min() ?? 0)
+            settings.scaleMax = Double(samples.map(\.lumNativeMax).max() ?? 65535)
+            settings.sanitize()
+        }
+        let refreshed = loaded.count - fresh.count
+        var summary = "新增 \(fresh.count) 个，重新读取 \(refreshed) 个，共 \(samples.count) 个样本"
+        if loaded.contains(where: { $0.brightfield == nil }) {
+            summary += "。部分样本无明场，请同时选择配对 TIFF 或打开所在文件夹。"
+        }
+        if loaded.contains(where: \.retainedBrightfield) {
+            summary += "。无法读取配对目录，发光数据未变的样本沿用已载入的明场。"
+        }
+        statusBanner = summary
+        scheduleSingleRender(debounceMs: 0)
+        scheduleColorbarRender()
+        scheduleGridRender(debounceMs: 0)
     }
 
     func presentOpenPanel(foldersOnly: Bool = false) {
@@ -304,9 +352,9 @@ final class AppState: ObservableObject {
     }
 
     func scheduleColorbarRender() {
-        var snap = settings
+        var snap = displaySettings
         snap.sanitize()
-        guard settings.displayMode != .brightfield else {
+        guard snap.displayMode != .brightfield else {
             colorbarCGImage = nil
             return
         }
@@ -327,7 +375,7 @@ final class AppState: ObservableObject {
             activeCGImage = nil
             return
         }
-        var snap = settings
+        var snap = currentImageSettings
         snap.sanitize()
         singleRenderTask = Task.detached(priority: .userInitiated) {
             if debounceMs > 0 {
@@ -351,7 +399,7 @@ final class AppState: ObservableObject {
             gridImages = [:]
             return
         }
-        var snap = settings
+        var snap = displaySettings
         snap.sanitize()
         snap.useUnifiedScale = true
 
@@ -383,8 +431,9 @@ final class AppState: ObservableObject {
     func exportCurrentImage(includeColorbar: Bool) {
         guard canWork else { return }
         guard let sample = activeSample else { return }
-        var snap = settings
+        var snap = currentImageSettings
         snap.sanitize()
+        guard !includeColorbar || snap.displayMode != .brightfield else { return }
         let panel = NSSavePanel()
         panel.title = includeColorbar ? "导出当前图像 + 标尺 (300 DPI PNG)" : "导出当前图像 (300 DPI PNG)"
         let base: String
@@ -427,7 +476,7 @@ final class AppState: ObservableObject {
     func exportStandaloneColorbar() {
         guard canWork else { return }
         guard let sample = activeSample ?? selectedSamples.first else { return }
-        var snap = settings
+        var snap = displaySettings
         snap.sanitize()
         if viewMode == .grid { snap.useUnifiedScale = true }
         let (lo, hi) = snap.effectiveRange(for: sample)
@@ -486,9 +535,13 @@ final class AppState: ObservableObject {
             errorMessage = ExportError.noSamplesSelected.localizedDescription
             return
         }
-        var snap = settings
+        var snap = displaySettings
         snap.sanitize()
         snap.useUnifiedScale = true
+        guard !snap.displayMode.requiresBrightfield || selectionHasBrightfield else {
+            errorMessage = ExportError.missingBrightfield.localizedDescription
+            return
+        }
         let panel = NSSavePanel()
         panel.title = "导出多鼠统一标尺拼图 (300 DPI PNG)"
         panel.nameFieldStringValue = "Figure_Grid_\(targets.count)mice_\(Int(snap.scaleMin))-\(Int(snap.scaleMax)).png"
@@ -518,15 +571,31 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var lastBatchOptions: [Bool: Exporter.BatchExportOptions] = [:]
+
     func showBatchOptions() {
         guard canWork else { return }
-        batchOptions.forceUnifiedScale = settings.useUnifiedScale
-        if !settings.useUnifiedScale {
-            batchOptions.exportGrid = false
-            batchOptions.exportColorbar = false
-            batchOptions.exportOverlayWithScale = true
-        }
+        configureBatch(unified: settings.useUnifiedScale)
         showBatchExportSheet = true
+    }
+
+    func configureBatch(unified: Bool) {
+        var options = lastBatchOptions[unified] ?? Exporter.BatchExportOptions(
+            forceUnifiedScale: unified, exportOverlayWithScale: !unified,
+            exportGrid: unified, exportColorbar: unified)
+        if showBatchExportSheet {
+            // Changing scale inside the sheet should not change unrelated output choices.
+            options.exportOverlay = batchOptions.exportOverlay
+            options.exportCutout = batchOptions.exportCutout
+            options.exportMetadataCSV = batchOptions.exportMetadataCSV
+            options.exportRaw16TIFF = batchOptions.exportRaw16TIFF
+        }
+        if !selectionHasBrightfield {
+            options.exportOverlay = false
+            options.exportOverlayWithScale = false
+            options.exportGrid = false
+        }
+        batchOptions = options
     }
 
     func runBatchExport() {
@@ -547,6 +616,7 @@ final class AppState: ObservableObject {
         var snap = settings
         snap.sanitize()
         let opts = batchOptions
+        if selectionHasBrightfield { lastBatchOptions[opts.forceUnifiedScale] = opts }
         let rois = shareROIAcrossSamples ? [:] : roisBySample
         let sROI = shareROIAcrossSamples ? sharedROI : nil
 
@@ -581,9 +651,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    func copyROICSVToClipboard() {
+    func copyROICSVToClipboard(selected: Bool = false, to pasteboard: NSPasteboard = .general) {
         guard canWork else { return }
-        let targets = selectedSamples.isEmpty ? (activeSample.map { [$0] } ?? []) : selectedSamples
+        let targets = selected ? selectedSamples : (activeSample.map { [$0] } ?? [])
         guard !targets.isEmpty else { return }
         var snap = settings
         snap.sanitize()
@@ -600,12 +670,17 @@ final class AppState: ObservableObject {
             }
         }
         guard exportedCount > 0 else {
-            errorMessage = "勾选的样本中没有 ROI。请勾选已绘制 ROI 的样本。"
+            errorMessage = selected ? "勾选的样本中没有有效 ROI。" : "当前样本没有有效 ROI。"
             return
         }
         guard canWork else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-        statusBanner = "已复制 \(exportedCount) 只小鼠的 ROI 定量表格（可直接粘贴进 Excel / GraphPad）"
+        pasteboard.clearContents()
+        guard pasteboard.setString(lines.joined(separator: "\n"), forType: .string) else {
+            errorMessage = "未能写入剪贴板，请重试。"
+            return
+        }
+        statusBanner = selected
+            ? "已复制勾选样本的 ROI 表格（\(exportedCount)/\(targets.count) 个样本有有效 ROI）"
+            : "已复制当前样本的 ROI 表格：\(targets[0].displayName)"
     }
 }

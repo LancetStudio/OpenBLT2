@@ -103,14 +103,14 @@ struct ContentView: View {
             isDropTargeted = active
         }
         // Fine-grained reactive updates: only re-render what actually changed
-        .onChange(of: state.settings.pixelKey) { _, _ in
+        .onChange(of: state.displaySettings.pixelKey) { _, _ in
             state.scheduleSingleRender(debounceMs: 12)
             state.scheduleGridRender(debounceMs: 45)
         }
         .onChange(of: state.settings.colorbarKey) { _, _ in
             state.scheduleColorbarRender()
         }
-        .onChange(of: state.settings.displayMode) { _, _ in state.scheduleColorbarRender() }
+        .onChange(of: state.displayMode) { _, _ in state.scheduleColorbarRender() }
         .onChange(of: state.activeSampleID) { _, _ in
             state.scheduleSingleRender(debounceMs: 0)
             state.scheduleColorbarRender()
@@ -275,9 +275,14 @@ struct CenterWorkspaceView: View {
                     ForEach(WorkspaceViewMode.allCases) { m in Text(m.rawValue).tag(m) }
                 }.frame(width: 122)
                 Spacer(minLength: 0)
-                Picker("显示", selection: $state.settings.displayMode) {
-                    ForEach(DisplayMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
-                }.frame(width: 265)
+                Picker("显示", selection: $state.displayMode) {
+                    ForEach(DisplayMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                            .disabled(mode.requiresBrightfield && !state.canDisplayBrightfield)
+                    }
+                }
+                .frame(width: 265)
+                .help(state.canDisplayBrightfield ? "切换显示模式" : "缺少明场时仅可查看发光图或透明层")
             }
             .labelsHidden()
             .pickerStyle(.segmented)
@@ -354,7 +359,7 @@ struct EmptyCanvasView: View {
                     }
                 }
                 .controlSize(.large)
-                Text("也可拖入 BLT2、16 位 TIFF 或实验文件夹")
+                Text(state.statusBanner ?? "也可拖入 BLT2、16 位 TIFF 或实验文件夹")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -373,7 +378,7 @@ struct SingleViewerPane: View {
         HStack(spacing: 0) {
             GeometryReader { geo in
                 ZStack {
-                    if state.settings.displayMode == .cutout {
+                    if state.displayMode == .cutout {
                         CheckerboardBackground()
                     } else {
                         Color(white: state.settings.colorbarTheme == .black ? 0.06 : 0.96)
@@ -544,6 +549,9 @@ struct GridViewerPane: View {
                                     Image(decorative: img, scale: 1.0)
                                         .resizable()
                                         .aspectRatio(contentMode: .fit)
+                                        .background {
+                                            if state.displayMode == .cutout { CheckerboardBackground() }
+                                        }
                                         .padding(3)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 6)
@@ -628,16 +636,23 @@ struct StatusFooterView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
-                    Button("复制表格") { state.copyROICSVToClipboard() }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        .fixedSize()
+                    Menu("复制当前") {
+                        Button("复制当前样本 ROI") { state.copyROICSVToClipboard() }
+                        Button("复制勾选样本 ROI（\(state.selectedSampleIDs.count)）") {
+                            state.copyROICSVToClipboard(selected: true)
+                        }
+                        .disabled(state.selectedSampleIDs.isEmpty)
+                    } primaryAction: {
+                        state.copyROICSVToClipboard()
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .workspaceSurface()
-            } else if let banner = state.statusBanner {
+            }
+            if let banner = state.statusBanner {
                 Text(banner)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -882,11 +897,12 @@ struct InspectorView: View {
                 HStack {
                     CapsuleAction("导出当前图") { state.exportCurrentImage(includeColorbar: false) }
                     CapsuleAction("当前图＋标尺") { state.exportCurrentImage(includeColorbar: true) }
-                        .disabled(state.settings.displayMode == .brightfield)
+                        .disabled(state.currentImageSettings.displayMode == .brightfield)
                 }
+                .help("当前样本：\(state.activeSample?.displayName ?? "—") · \(state.currentImageSettings.displayMode.rawValue)")
                 HStack {
                     CapsuleAction("独立标尺 PNG") { state.exportStandaloneColorbar() }
-                        .disabled(state.settings.displayMode == .brightfield)
+                        .disabled(state.displayMode == .brightfield)
                     CapsuleAction("16-bit 原始 TIFF") { state.exportCurrentRaw16TIFF() }
                 }
             }
@@ -894,7 +910,12 @@ struct InspectorView: View {
             CapsuleAction("导出拼图 PNG（\(state.selectedSamples.count) 个样本）") {
                 state.exportFigureGridNow()
             }
-            .disabled(state.selectedSamples.isEmpty || !state.settings.useUnifiedScale)
+            .disabled(state.selectedSamples.isEmpty || !state.settings.useUnifiedScale ||
+                (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
+            if state.displayMode.requiresBrightfield && !state.selectedSampleIDs.isEmpty && !state.selectionHasBrightfield {
+                Text("勾选的样本中有缺少明场的图像，请切换到发光图或透明层再导出拼图。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             CapsuleAction("批量导出已选样本…", systemImage: "square.and.arrow.up", primary: true) {
                 state.showBatchOptions()
             }
@@ -940,31 +961,27 @@ struct BatchExportSheet: View {
 
             SwitchRow(
                 "全组统一标尺导出（\(Int(state.settings.scaleMin))–\(Int(state.settings.scaleMax))）",
-                isOn: $state.batchOptions.forceUnifiedScale
+                isOn: Binding(get: { state.batchOptions.forceUnifiedScale }, set: { state.configureBatch(unified: $0) })
             )
             .font(.callout.weight(.medium))
-            .onChange(of: state.batchOptions.forceUnifiedScale) { _, unified in
-                if !unified {
-                    state.batchOptions.exportGrid = false
-                    state.batchOptions.exportColorbar = false
-                    state.batchOptions.exportOverlayWithScale = true
-                } else {
-                    state.batchOptions.exportGrid = true
-                    state.batchOptions.exportColorbar = true
-                }
-            }
 
             if !state.batchOptions.forceUnifiedScale {
                 Label("各样本使用独立标尺，已关闭拼图和共用标尺导出。", systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            if !state.selectionHasBrightfield {
+                Label("所选样本缺少明场，无法批量导出叠图。可单独导出发光拼图。", systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
 
             WorkspaceCard("导出内容") {
                 Toggle("每只小鼠明场叠加图 (*_overlay.png)", isOn: $state.batchOptions.exportOverlay)
+                    .disabled(!state.selectionHasBrightfield)
                 Toggle("每只小鼠带独立标尺叠图 (*_with_scale.png)", isOn: $state.batchOptions.exportOverlayWithScale)
+                    .disabled(!state.selectionHasBrightfield)
                 Toggle("透明发光层 (*_cutout.png)", isOn: $state.batchOptions.exportCutout)
                 Toggle("统一标尺明场叠加拼图 (00_Figure_Grid.png)", isOn: $state.batchOptions.exportGrid)
-                    .disabled(!state.batchOptions.forceUnifiedScale)
+                    .disabled(!state.batchOptions.forceUnifiedScale || !state.selectionHasBrightfield)
                 Toggle("独立 300 DPI 高清标尺条 (00_Colorbar.png)", isOn: $state.batchOptions.exportColorbar)
                     .disabled(!state.batchOptions.forceUnifiedScale)
                 Toggle("标尺与 ROI 定量元数据表 (00_Scale_Metadata.csv)", isOn: $state.batchOptions.exportMetadataCSV)

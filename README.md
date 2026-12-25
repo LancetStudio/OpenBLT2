@@ -6,7 +6,7 @@ OpenBLT2 用于查看小动物活体成像数据。可在明场上叠加发光�
 
 ## 下载与安装
 
-[下载 OpenBLT2 1.0.1（通用 DMG）](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.1/OpenBLT2-1.0.1-macOS-universal-unsigned.dmg) · [SHA-256 校验值](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.1/SHA256SUMS.txt)
+[下载 OpenBLT2 1.0.2（通用 DMG）](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.2/OpenBLT2-1.0.2-macOS-universal-unsigned.dmg) · [SHA-256 校验值](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.2/SHA256SUMS.txt)
 
 **GitHub 版**免费开放全部功能，无试用期、无内购。打开 DMG 后将 OpenBLT2 拖到“应用程序”。此版本仅作本地签名，未使用 Apple 开发者证书，也未经公证。macOS 可能会阻止首次打开。请核对下载来源和校验值，并参阅 [Apple 的安全提示](https://support.apple.com/zh-cn/102445)。
 
@@ -17,9 +17,9 @@ The GitHub build is free, with no StoreKit dependency, Developer ID certificate 
 ## 使用
 
 1. 打开或拖入 `.blt2` 文件，也可选中实验文件夹。同一目录有 BLT2 时优先读取 BLT2，文件夹扫描向下两层。
-2. 使用 TIFF 时，选择原始的单通道 16 位发光图。要叠加明场，请同时选中配对文件，或打开所在目录。仅选择发光图时，macOS 沙盒可能限制访问同目录下的其他文件。
-3. 在右侧调整标尺和配色。拼图使用统一范围。批量导出的拼图使用明场叠加模式，单独导出的拼图跟随当前显示模式。
-4. 在单图下选择 ROI 工具并拖动。共用 ROI 使用相同的原图坐标，不执行图像配准。裁切和缩放只改变显示范围。
+2. 使用 TIFF 时，选择原始的单通道无符号 16 位发光图。要补充明场，可同时选中配对文件，或打开所在目录。重新打开同一路径会刷新数据。图像尺寸改变时会清除该样本的单图 ROI。
+3. 在右侧调整标尺和配色。拼图使用统一范围。批量导出的叠图和拼图要求所选样本都有明场。缺少明场时，可切换到发光图或透明层，单独导出拼图。
+4. 在单图下选择 ROI 工具并拖动。共用 ROI 使用相同的原图坐标，不执行图像配准。裁切和缩放只改变显示范围。“复制当前”只复制当前样本，从旁边的菜单可复制勾选样本的 ROI 表格。
 
 **如何解释读数**　总计数与均值来自原始像素。超阈值和为 ROI 内各像素 `max(原始值 − 标尺下限, 0)` 之和，随下限变化。统一标尺不会校正曝光时间、增益或仪器响应。配色是近似显示方案。拼图预览缩小时保留局部峰值，请用单图和原始数据核对细节。
 
@@ -55,6 +55,15 @@ mkdir -p build
 xcrun swiftc -swift-version 6 -O Sources/BLT2Parser.swift Sources/Colormaps.swift \
   Sources/Exporter.swift Sources/ImageRenderer.swift Tests/VerifyCore.swift -o build/VerifyCore
 build/VerifyCore
+```
+
+To check workspace refresh, ROI copying and export options on macOS, run
+
+```sh
+xcrun swiftc -swift-version 6 -O Sources/AppState.swift Sources/BLT2Parser.swift \
+  Sources/Colormaps.swift Sources/ContentView.swift Sources/Exporter.swift \
+  Sources/ImageRenderer.swift Sources/WorkspaceStyle.swift Tests/VerifyWorkspace.swift -o build/VerifyWorkspace
+build/VerifyWorkspace
 ```
 
 The default build uses the community channel. Store builds use the separate Xcode build setting `OPENBLT2_CHANNEL=store` and require the publisher’s signing configuration. The StoreKit test catalog is in `Tests/OpenBLT2.storekit`. To verify trial expiry, clock changes, refunds and purchase recovery locally, run

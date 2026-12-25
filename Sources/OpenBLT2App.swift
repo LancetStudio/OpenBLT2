@@ -59,27 +59,46 @@ struct OpenBLT2App: App {
         .windowResizability(.contentMinSize)
         .defaultSize(width: 1240, height: 800)
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("打开 .blt2 / 文件夹...") {
-                    state.presentOpenPanel()
-                }
-                .keyboardShortcut("o", modifiers: .command)
-                .disabled(state.isBusy)
+            #if OPENBLT2_APPSTORE
+            WorkspaceCommands(state: state, store: state.store)
+            #else
+            WorkspaceCommands(state: state)
+            #endif
+        }
+    }
+}
 
-                Divider()
+private struct WorkspaceCommands: Commands {
+    @ObservedObject var state: AppState
+    #if OPENBLT2_APPSTORE
+    @ObservedObject var store: StorePurchases
+    private var hasAccess: Bool { store.access.allowsWork(at: Date()) }
+    #else
+    private var hasAccess: Bool { true }
+    #endif
 
-                Button("导出当前图 + 标尺...") {
-                    state.exportCurrentImage(includeColorbar: true)
-                }
-                .keyboardShortcut("e", modifiers: .command)
-                .disabled(state.isBusy || state.activeSample == nil || state.settings.displayMode == .brightfield)
-
-                Button("批量导出已选小鼠...") {
-                    state.showBatchOptions()
-                }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(state.isBusy || state.selectedSamples.isEmpty)
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("打开 .blt2 / 文件夹...") {
+                state.presentOpenPanel()
             }
+            .keyboardShortcut("o", modifiers: .command)
+            .disabled(!hasAccess || state.isBusy)
+
+            Divider()
+
+            Button("导出当前图 + 标尺...") {
+                state.exportCurrentImage(includeColorbar: true)
+            }
+            .keyboardShortcut("e", modifiers: .command)
+            .disabled(!hasAccess || state.isBusy || state.activeSample == nil ||
+                state.currentImageSettings.displayMode == .brightfield)
+
+            Button("批量导出已选小鼠...") {
+                state.showBatchOptions()
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(!hasAccess || state.isBusy || state.selectedSamples.isEmpty)
         }
     }
 }

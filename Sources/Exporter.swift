@@ -9,6 +9,7 @@ enum ExportError: LocalizedError {
     case destinationCreationFailed(URL)
     case writeFailed(URL)
     case inconsistentScaleForGrid
+    case missingBrightfield
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +18,7 @@ enum ExportError: LocalizedError {
         case .destinationCreationFailed(let u): return "无法创建目标文件：\(u.lastPathComponent)"
         case .writeFailed(let u): return "写入文件失败：\(u.lastPathComponent)"
         case .inconsistentScaleForGrid: return "导出多鼠拼图或共用标尺时，必须开启「统一全组标尺」。"
+        case .missingBrightfield: return "样本缺少明场，无法导出明场图或叠图。请补充配对图像，或改用发光图或透明层。"
         }
     }
 }
@@ -202,6 +204,8 @@ enum Exporter {
         var exportGrid: Bool = true
         var exportColorbar: Bool = true
         var exportMetadataCSV: Bool = true
+
+        var requiresBrightfield: Bool { exportOverlay || exportOverlayWithScale || exportGrid }
     }
 
     static func batchExport(
@@ -223,6 +227,9 @@ enum Exporter {
         if !snapshot.useUnifiedScale && (options.exportGrid || options.exportColorbar) {
             throw ExportError.inconsistentScaleForGrid
         }
+        if options.requiresBrightfield && samples.contains(where: { $0.brightfield == nil }) {
+            throw ExportError.missingBrightfield
+        }
 
         var suffixes: [String] = []
         if options.exportOverlay { suffixes.append("_overlay.png") }
@@ -236,7 +243,7 @@ enum Exporter {
 
         var count = 0
         var csvRows: [String] = [
-            "ExportBaseName,Sample,SourceFile,Width,Height,Exposure_ms,ScaleMode,UnifiedScale,ScaleMin,ScaleMax,Colormap,ActualMin,ActualMax,ROI_Pixels,ROI_TotalCounts,ROI_NetAboveMin,ROI_Mean,ROI_Max"
+            "ExportBaseName,Sample,SourceFile,Width,Height,Exposure_ms,ScaleMode,UnifiedScale,ScaleMin,ScaleMax,Colormap,ActualMin,ActualMax,ROI_Pixels,ROI_TotalCounts,ROI_NetAboveMin,ROI_Mean,ROI_Max,ROI_PopulationSD"
         ]
 
         var overlaySettings = snapshot
@@ -294,9 +301,9 @@ enum Exporter {
             let roiCols: String
             if let st = stats {
                 roiCols =
-                    "\(st.pixelCount),\(String(format: "%.1f", st.totalCounts)),\(String(format: "%.1f", st.netTotalAboveMin)),\(String(format: "%.2f", st.mean)),\(st.maxVal)"
+                    "\(st.pixelCount),\(String(format: "%.1f", st.totalCounts)),\(String(format: "%.1f", st.netTotalAboveMin)),\(String(format: "%.2f", st.mean)),\(st.maxVal),\(String(format: "%.2f", st.stdDev))"
             } else {
-                roiCols = ",,,,"
+                roiCols = ",,,,,"
             }
             csvRows.append(
                 [

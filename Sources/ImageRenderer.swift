@@ -9,6 +9,7 @@ enum DisplayMode: String, CaseIterable, Identifiable, Sendable {
     case brightfield = "明场"
 
     var id: String { rawValue }
+    var requiresBrightfield: Bool { self == .overlay || self == .brightfield }
 }
 
 enum ColorbarTheme: String, CaseIterable, Identifiable, Sendable {
@@ -191,6 +192,7 @@ enum ImageRenderer {
         } else {
             validBF = nil
         }
+        guard !settings.displayMode.requiresBrightfield || validBF != nil else { return nil }
 
         let crop = settings.cropPixelRect(width: sample.width, height: sample.height)
         guard crop.w > 0, crop.h > 0 else { return nil }
@@ -225,7 +227,6 @@ enum ImageRenderer {
 
         var rgba = [UInt8](repeating: 0, count: outW * outH * 4)
         let fullW = sample.width
-        let hasBF = (validBF != nil)
 
         rgba.withUnsafeMutableBufferPointer { dstBuf in
             guard let dst = dstBuf.baseAddress else { return }
@@ -275,7 +276,7 @@ enum ImageRenderer {
                                     dst[outIdx + 1] = 0
                                     dst[outIdx + 2] = 0
                                     dst[outIdx + 3] = 0
-                                } else if mode == .overlay && hasBF {
+                                } else if mode == .overlay {
                                     let gByte = UInt8(bgVal.rounded())
                                     dst[outIdx] = gByte
                                     dst[outIdx + 1] = gByte
@@ -310,18 +311,11 @@ enum ImageRenderer {
 
                             switch mode {
                             case .overlay:
-                                if hasBF {
-                                    let invA = 1.0 - a
-                                    dst[outIdx] = UInt8(min(max((r * a + bgVal * invA).rounded(), 0), 255))
-                                    dst[outIdx + 1] = UInt8(min(max((g * a + bgVal * invA).rounded(), 0), 255))
-                                    dst[outIdx + 2] = UInt8(min(max((b * a + bgVal * invA).rounded(), 0), 255))
-                                    dst[outIdx + 3] = 255
-                                } else {
-                                    dst[outIdx] = UInt8(min(max((r * a).rounded(), 0), 255))
-                                    dst[outIdx + 1] = UInt8(min(max((g * a).rounded(), 0), 255))
-                                    dst[outIdx + 2] = UInt8(min(max((b * a).rounded(), 0), 255))
-                                    dst[outIdx + 3] = 255
-                                }
+                                let invA = 1.0 - a
+                                dst[outIdx] = UInt8(min(max((r * a + bgVal * invA).rounded(), 0), 255))
+                                dst[outIdx + 1] = UInt8(min(max((g * a + bgVal * invA).rounded(), 0), 255))
+                                dst[outIdx + 2] = UInt8(min(max((b * a + bgVal * invA).rounded(), 0), 255))
+                                dst[outIdx + 3] = 255
                             case .luminescence:
                                 dst[outIdx] = UInt8(min(max((r * a).rounded(), 0), 255))
                                 dst[outIdx + 1] = UInt8(min(max((g * a).rounded(), 0), 255))
@@ -674,8 +668,10 @@ enum ImageRenderer {
             let drawX = CGFloat(cellX) + (CGFloat(cellW) - drawW) * 0.5
             let drawY = CGFloat(cellBottomY) + (CGFloat(cellH) - drawH) * 0.5
 
+            let tileRect = CGRect(x: drawX, y: drawY, width: drawW, height: drawH)
+            if settings.displayMode == .cutout { ctx.clear(tileRect) }
             ctx.interpolationQuality = .high
-            ctx.draw(tile, in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+            ctx.draw(tile, in: tileRect)
 
             if settings.showSampleTitleInGrid {
                 let title = NSAttributedString(string: sample.displayName, attributes: titleAttrs)
@@ -735,8 +731,9 @@ enum ImageRenderer {
         let fullW = sample.width
 
         var count = 0
-        var sum = 0.0
-        var sumSq = 0.0
+        // 32 million 16-bit samples fit exactly in UInt64, including their squared sum.
+        var sum: UInt64 = 0
+        var sumSq: UInt64 = 0
         var netSum = 0.0
         var minV: UInt16 = .max
         var maxV: UInt16 = 0
@@ -756,8 +753,8 @@ enum ImageRenderer {
                     let v = buf[rowOff + x]
                     let dv = Double(v)
                     count += 1
-                    sum += dv
-                    sumSq += dv * dv
+                    sum += UInt64(v)
+                    sumSq += UInt64(v) * UInt64(v)
                     if dv > lo { netSum += (dv - lo) }
                     if v < minV { minV = v }
                     if v > maxV { maxV = v }
@@ -766,11 +763,16 @@ enum ImageRenderer {
         }
 
         guard count > 0 else { return nil }
-        let mean = sum / Double(count)
-        let variance = max(0.0, (sumSq / Double(count)) - mean * mean)
+        let mean = Double(sum) / Double(count)
+        // Center on floor(mean) before converting to Double to preserve small variances.
+        let n = UInt64(count)
+        let center = sum / n
+        let centeredSquares = sumSq - center * (2 * sum - center * n)
+        let fraction = Double(sum % n) / Double(count)
+        let variance = max(0.0, Double(centeredSquares) / Double(count) - fraction * fraction)
         return ROIStats(
             pixelCount: count,
-            totalCounts: sum,
+            totalCounts: Double(sum),
             netTotalAboveMin: netSum,
             mean: mean,
             maxVal: maxV,

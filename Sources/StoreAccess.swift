@@ -7,6 +7,7 @@ enum StoreID {
     static let lifetime = bundle + ".lifetime"
     static let products = [trial, lifetime]
     static let duration: TimeInterval = 72 * 3600
+    static let clockTolerance: TimeInterval = 300
     static let environments: Set<String> = ["Production", "Sandbox", "Xcode"]
 }
 
@@ -17,7 +18,7 @@ enum StoreAccess: Equatable, Sendable {
     func allowsWork(at now: Date) -> Bool {
         switch self {
         case .lifetime: true
-        case .trial(let end): now >= end.addingTimeInterval(-StoreID.duration) && now < end
+        case .trial(let end): now >= end.addingTimeInterval(-StoreID.duration - StoreID.clockTolerance) && now < end
         default: false
         }
     }
@@ -67,7 +68,9 @@ struct StoreRecord: Codable, Equatable, Sendable {
         guard let start = trialStart else { return .locked }
         let end = start.addingTimeInterval(StoreID.duration)
         let latest = max(highWater ?? start, now)
-        guard now >= start, now >= latest.addingTimeInterval(-300), latest < end else {
+        // A signed purchase can be slightly ahead of the Mac's clock. Use the
+        // same tolerance as subsequent checks, without moving the expiry date.
+        guard now >= latest.addingTimeInterval(-StoreID.clockTolerance), latest < end else {
             expired = true
             return .expired
         }

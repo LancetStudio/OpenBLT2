@@ -78,6 +78,7 @@ final class StorePurchases: ObservableObject {
     @Published private(set) var products = [String: Product]()
     @Published private(set) var busy = false
     @Published private(set) var notice: String?
+    @Published private(set) var verificationNotice: String?
     @Published private(set) var loading = false
 
     private var owner: StoreOwner?
@@ -85,11 +86,15 @@ final class StorePurchases: ObservableObject {
     private var started = false
     private var appRejected = false
     private var revision = 0
+    // A foreground refresh may supersede the refresh started by a purchase.
+    // Only the winning snapshot consumes these already verified notifications.
+    private var pendingTransactions: [Transaction] = []
     private var catalogRevision = 0
     private var expiryTimer: Task<Void, Never>?
     private var lastSave = Date.distantPast
 
     var price: String? { products[StoreID.lifetime]?.displayPrice }
+    var canBuy: Bool { !appRejected && access != .checking && access != .lifetime && price != nil }
     var canTry: Bool {
         !appRejected && access == .locked && products[StoreID.trial]?.price == 0 && price != nil
     }
@@ -153,26 +158,24 @@ final class StorePurchases: ObservableObject {
             Task {
                 try? await Task.sleep(for: .seconds(12))
                 guard revision == token, access == .checking else { return }
-                notice = "暂时无法连接 App Store，请重新检查或恢复购买。"
+                verificationNotice = "暂时无法连接 App Store，请重新检查或恢复购买。"
                 access = .locked
             }
         }
         let app = try? await AppTransaction.shared
         guard token == revision else { return }
+        var verifiedOwner: StoreOwner?
         if let app {
             guard case .verified(let proof) = app,
                   proof.bundleID == StoreID.bundle, proof.revocationDate == nil,
                   StoreID.environments.contains(proof.environment.rawValue) else {
-                appRejected = true
-                owner = nil
-                record = StoreRecord()
-                access = .locked
-                notice = "未能验证 App Store 凭证，请重试或恢复购买。"
+                rejectApp("未能验证 App Store 凭证，请重试或恢复购买。")
                 return
             }
-            appRejected = false
-            notice = nil
-            select(StoreOwner(environment: proof.environment.rawValue, account: proof.appTransactionID))
+            verifiedOwner = StoreOwner(environment: proof.environment.rawValue, account: proof.appTransactionID)
+        } else if appRejected {
+            rejectApp("请联网重新验证 App Store 凭证后恢复购买。")
+            return
         }
         var orders = [Transaction]()
         for await result in Transaction.currentEntitlements {
@@ -182,24 +185,49 @@ final class StorePurchases: ObservableObject {
             if case .verified(let tx) = await Transaction.latest(for: id), valid(tx) { orders.append(tx) }
         }
         guard token == revision else { return }
+        let incoming = pendingTransactions
+        pendingTransactions.removeAll()
         // A single verified account must own the whole snapshot.
-        if owner == nil || owner?.account.isEmpty == true {
-            let environments = Set(orders.map { $0.environment.rawValue })
-            let accounts = Set(orders.map { $0.appTransactionID }.filter { !$0.isEmpty })
+        if (verifiedOwner ?? owner)?.account.isEmpty != false {
+            let all = orders + incoming
+            let environments = Set(all.map { $0.environment.rawValue })
+            let accounts = Set(all.map { $0.appTransactionID }.filter { !$0.isEmpty })
             guard environments.count <= 1, accounts.count <= 1 else {
-                notice = "账户发生了变化，请重新检查购买。"
-                appRejected = true
-                owner = nil
-                record = StoreRecord()
-                access = .locked
+                rejectApp("账户发生了变化，请重新检查购买。")
                 return
             }
         }
+        // No suspension or publication from cache selection through the final
+        // merge. A stale expired/refunded state must not discard Finder URLs.
+        if let verifiedOwner {
+            appRejected = false
+            select(verifiedOwner)
+        }
+        // A completed offline snapshot also supersedes the initial timeout.
+        // Rejected app proofs and account conflicts returned above.
+        verificationNotice = nil
         var updated = false
         for tx in orders where accept(tx) { updated = true }
+        let accepted = incoming.filter { accept($0) }
         // Apply all revisions together so an older active snapshot cannot
         // briefly re-enable a refunded order while processing the same batch.
-        reconcile(forceSave: updated)
+        reconcile(forceSave: updated || !accepted.isEmpty)
+        if accepted.count != incoming.count {
+            notice = "交易与当前商店账户不匹配，请确认账户后恢复购买。"
+        } else if !accepted.isEmpty {
+            notice = access == .locked ? "交易尚未生效，请重新检查购买。" : nil
+        }
+        for tx in accepted { await tx.finish() }
+    }
+
+    private func rejectApp(_ reason: String) {
+        expiryTimer?.cancel()
+        pendingTransactions.removeAll()
+        appRejected = true
+        owner = nil
+        record = StoreRecord()
+        access = .locked
+        verificationNotice = reason
     }
 
     private func select(_ selected: StoreOwner) {
@@ -207,7 +235,6 @@ final class StorePurchases: ObservableObject {
         owner = selected
         record = selected.load() ?? StoreRecord()
         lastSave = .distantPast
-        reconcile()
     }
 
     private func valid(_ tx: Transaction) -> Bool {
@@ -261,14 +288,8 @@ final class StorePurchases: ObservableObject {
             notice = "未能验证交易，请恢复购买。"
             return
         }
+        pendingTransactions.append(tx)
         await refresh()
-        guard accept(tx) else {
-            notice = "交易与当前商店账户不匹配，请确认账户后恢复购买。"
-            return
-        }
-        reconcile(forceSave: true)
-        if access == .locked { notice = "交易尚未生效，请重新检查购买。" }
-        await tx.finish()
     }
 
     func buy(_ id: String) async {

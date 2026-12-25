@@ -210,6 +210,8 @@ struct VerifyCore {
         try require(abs((props[kCGImagePropertyDPIWidth] as? Double ?? 0) - 300) < 0.1, "PNG resolution")
         try require(ImageRenderer.formatTickValue(9962.5, scientific: true) == "1.0×10⁴", "Scientific carry")
         print("8) Independent scale, re-import, CSV privacy, alpha, DPI and scientific notation passed")
+        try verifyTIFFAndStatistics(in: tmpDir)
+        try verifyTransparentGrid(sample: s0)
         if CommandLine.arguments.count == 2 {
             let root = URL(fileURLWithPath: CommandLine.arguments[1])
             let (samples, errors) = BLT2Parser.discoverAndLoad(urls: [root])
@@ -235,5 +237,86 @@ struct VerifyCore {
             print("Full grid rendered")
         }
         print("PASS")
+    }
+
+    static func verifyTIFFAndStatistics(in root: URL) throws {
+        let dir = root.appendingPathComponent("tiff-tests", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        // Same stored bits, different SampleFormat. The signed version includes -1.
+        func fixture(_ format: UInt16, big: Bool = false) -> Data {
+            var bytes = Data()
+            func short(_ n: UInt16) {
+                withUnsafeBytes(of: big ? n.bigEndian : n.littleEndian) { bytes.append(contentsOf: $0) }
+            }
+            func long(_ n: UInt32) {
+                withUnsafeBytes(of: big ? n.bigEndian : n.littleEndian) { bytes.append(contentsOf: $0) }
+            }
+            short(big ? 0x4d4d : 0x4949)
+            short(42)
+            long(8)
+            let tags: [(UInt16, UInt16)] = [
+                (256, 2), (257, 2), (258, 16), (259, 1), (262, 1), (273, 146),
+                (277, 1), (278, 2), (279, 8), (284, 1), (339, format),
+            ]
+            short(UInt16(tags.count))
+            for (tag, value) in tags {
+                short(tag)
+                short(3)
+                long(1)
+                short(value)
+                short(0)
+            }
+            long(0)
+            for n: UInt16 in [1, 256, 32768, 65535] { short(n) }
+            return bytes
+        }
+        let a = dir.appendingPathComponent("A-RAW[600,9600].tif")
+        let b = dir.appendingPathComponent("B_luminescence_raw16.tiff")
+        let bad = dir.appendingPathComponent("signed.tif")
+        for big in [false, true] {
+            try fixture(2, big: big).write(to: bad)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: bad)) == nil, "Signed TIFF accepted")
+        }
+        try fixture(1).write(to: a)
+        try fixture(1, big: true).write(to: b)
+        let before = try BLT2Parser.parseTIFFPair(rawURL: a)
+        try require(before.lumNativeMin == 600 && before.lumNativeMax == 9600, "Uppercase RAW range")
+        let (pair, errors) = BLT2Parser.discoverAndLoad(
+            urls: [dir, a], availableBytes: 8, replacing: [a.standardizedFileURL.path: before])
+        try require(errors.isEmpty && pair.count == 2 && pair.first?.id == before.id &&
+            pair.allSatisfy { $0.luminescence == [1, 256, 32768, 65535] }, "Byte order, .tiff scan or duplicate budget")
+        var missing = RenderSettings()
+        missing.displayMode = .brightfield
+        try require(ImageRenderer.renderSample(before, settings: missing) == nil, "Black brightfield produced")
+        do {
+            _ = try Exporter.batchExport(samples: pair, settings: missing, roisBySample: [:], sharedROI: nil,
+                                         options: .init(), to: dir)
+            throw TestFailure.checkFailed("Missing brightfield accepted for overlay export")
+        } catch ExportError.missingBrightfield {}
+        let n = 3072
+        let url = dir.appendingPathComponent("low-variance.tif")
+        var pixels = [UInt16](repeating: 60000, count: n * n)
+        for i in stride(from: 1, to: pixels.count, by: 2) { pixels[i] = 60001 }
+        try Exporter.writeRaw16TIFF(pixels: pixels, width: n, height: n, to: url)
+        let image = try BLT2Parser.parseTIFFPair(rawURL: url)
+        let roi = ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 0, y: 0, width: n, height: n))
+        let stats = ImageRenderer.computeROIStats(sample: image, roi: roi, settings: .init())
+        try require(stats?.stdDev == 0.5 && stats?.mean == 60000.5, "High-count population SD")
+        print("9) Signed TIFF rejection, both byte orders, file discovery, reload budget, brightfield and SD passed")
+    }
+
+    static func verifyTransparentGrid(sample: BLT2Sample) throws {
+        var settings = RenderSettings()
+        settings.displayMode = .cutout
+        settings.showSampleTitleInGrid = false
+        for theme in ColorbarTheme.allCases {
+            settings.colorbarTheme = theme
+            guard let grid = ImageRenderer.renderFigureGrid(samples: [sample, sample], settings: settings),
+                  let data = grid.dataProvider?.data else { throw TestFailure.checkFailed("Cutout grid") }
+            let bytes = CFDataGetBytePtr(data)!
+            func alpha(_ x: Int, _ y: Int) -> UInt8 { bytes[(28 + y) * grid.bytesPerRow + (28 + x) * 4 + 3] }
+            try require(alpha(5, 5) == 0 && alpha(5, 200) == 255, "Cutout flattened on \(theme)")
+        }
+        print("10) Transparent mosaic tiles preserved for all scale backgrounds")
     }
 }

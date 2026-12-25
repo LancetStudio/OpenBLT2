@@ -97,6 +97,7 @@ struct StoreOffer: View {
                             CapsuleAction("永久解锁  \(price)", primary: store.access != .locked) {
                                 Task { await store.buy(StoreID.lifetime) }
                             }
+                            .disabled(!store.canBuy)
                         }
                     }
                     .frame(maxWidth: 320)
@@ -113,7 +114,7 @@ struct StoreOffer: View {
             .frame(maxWidth: .infinity)
             .padding(22)
             .workspaceSurface()
-            if let notice = store.notice { Text(notice).foregroundStyle(.secondary) }
+            if let notice = store.verificationNotice ?? store.notice { Text(notice).foregroundStyle(.secondary) }
             HStack(spacing: 24) {
                 Button("恢复购买") { Task { await store.restore() } }
                 Button("重新检查") {
