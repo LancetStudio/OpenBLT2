@@ -10,7 +10,7 @@ OpenBLT2 用于查看小动物活体成像数据。可在明场上叠加发光�
 
 **GitHub 版**免费开放全部功能，无试用期、无内购。打开 DMG 后将 OpenBLT2 拖到“应用程序”。此版本仅作本地签名，未使用 Apple 开发者证书，也未经公证。macOS 可能会阻止首次打开。请核对下载来源和校验值，并参阅 [Apple 的安全提示](https://support.apple.com/zh-cn/102445)。
 
-**Mac App Store 版**通过 Apple 验证购买。确认领取试用后，全部功能可用 72 小时，到期不自动扣费。中国大陆定价为一次性 ¥68，其他地区以当地商店显示为准。已购买的用户可恢复购买。两种版本均在本机处理图像。
+**Mac App Store 版**通过 Apple 验证购买。确认领取试用后，全部功能可用 72 小时，到期不自动扣费。中国大陆定价为一次性 ¥38，其他地区以当地商店显示为准。已购买的用户可恢复购买。两种版本均在本机处理图像。
 
 The GitHub build is free, with no StoreKit dependency, Developer ID certificate or notarization. The separate Mac App Store build uses a 72-hour trial and a one-time purchase. No subscription is required.
 
