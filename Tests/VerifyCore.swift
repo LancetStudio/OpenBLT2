@@ -94,13 +94,13 @@ struct VerifyCore {
         try require(rStats.pixelCount == 10000, "Expected 10000 pixels for 100x100 rect, got \(rStats.pixelCount)")
         // Also verify ROI pixel count is invariant when crop changes!
         var croppedSettings = settings
-        croppedSettings.cropLeft = 0.14
-        croppedSettings.cropRight = 0.14
+        croppedSettings.crop = ImageCrop(left: 0.14, right: 0.14)
         let rStats2 = ImageRenderer.computeROIStats(sample: s0, roi: rectROI, settings: croppedSettings)!
         try require(
             rStats2.pixelCount == rStats.pixelCount && rStats2.totalCounts == rStats.totalCounts,
             "ROI must be invariant under crop!")
         print("5) Verified: Exact pixel-center ROI (100x100 == 10,000 px) & crop-invariant")
+        try verifyCrop(sample: s0, in: tmpDir)
 
         // 6) Verify Colorbar gradient RGB EXACTLY matches LUT256 in sRGB (zero color drift!)
         settings.colormap = .bltRainbow
@@ -237,6 +237,127 @@ struct VerifyCore {
             print("Full grid rendered")
         }
         print("PASS")
+    }
+
+    static func verifyCrop(sample: BLT2Sample, in root: URL) throws {
+        var settings = RenderSettings()
+        let full = ImageRenderer.renderSample(sample, settings: settings)!
+        // An asymmetric selection entirely to one side of center on the 320 x 320 fixture.
+        settings.crop = ImageCrop(left: 177.0 / 320, right: 6.0 / 320, top: 11.0 / 320, bottom: 64.0 / 320)
+        settings.sanitize()
+        let cropped = ImageRenderer.renderSample(sample, settings: settings)!
+        try require(cropped.width == 137 && cropped.height == 245, "Crop dimensions")
+        let before = full.dataProvider!.data! as Data
+        let after = cropped.dataProvider!.data! as Data
+        for row in 0..<cropped.height {
+            let src = (row + 11) * full.bytesPerRow + 177 * 4
+            let dst = row * cropped.bytesPerRow
+            try require(before[src..<(src + 137 * 4)] == after[dst..<(dst + 137 * 4)], "Crop row \(row)")
+        }
+        let scaled = settings.cropPixelRect(width: 640, height: 960)
+        try require(scaled == (354, 33, 274, 735), "Proportional crop across sample sizes")
+        let grid = ImageRenderer.renderFigureGrid(samples: [sample], settings: settings)
+        try require(grid?.width == 419 && grid?.height == 335, "Cropped grid size")
+        let dir = root.appendingPathComponent("crop")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        var options = Exporter.BatchExportOptions()
+        options.exportRaw16TIFF = true
+        _ = try Exporter.batchExport(samples: [sample], settings: settings, roisBySample: [:], sharedROI: nil,
+                                     options: options, to: dir)
+        let png = CGImageSourceCreateWithURL(dir.appendingPathComponent("Fixture_overlay.png") as CFURL, nil)!
+        let saved = CGImageSourceCreateImageAtIndex(png, 0, nil)!
+        try require(saved.width == 137 && saved.height == 245, "Exported crop size")
+        let raw = try BLT2Parser.parseTIFFPair(rawURL: dir.appendingPathComponent("Fixture_luminescence_raw16.tif"))
+        try require(raw.luminescence == sample.luminescence && raw.brightfield == sample.brightfield,
+                    "Cropping altered raw export")
+        // Verify small 16px-height crop with colorbar expands canvas for legible ticks while preserving 1:1 sample width.
+        var tiny = settings
+        tiny.crop = ImageCrop(left: 0, right: 0, top: 0, bottom: Double(sample.height - 16) / Double(sample.height))
+        let tinyWithBar = ImageRenderer.renderSampleWithColorbar(sample, settings: tiny)
+        try require(tinyWithBar != nil && tinyWithBar!.height >= 260 && tinyWithBar!.width > sample.width,
+                    "Small-height crop with colorbar clipped")
+        // Verify luminescence batch export, luminescence/cutout grid, and mid-batch cancellation.
+        let lumDir = root.appendingPathComponent("lum-batch")
+        try FileManager.default.createDirectory(at: lumDir, withIntermediateDirectories: false)
+        var lumOpts = Exporter.BatchExportOptions()
+        lumOpts.exportOverlay = false
+        lumOpts.exportCutout = false
+        lumOpts.exportLuminescence = true
+        lumOpts.exportGrid = true
+        lumOpts.gridDisplayMode = .luminescence
+        lumOpts.exportColorbar = true
+        lumOpts.exportMetadataCSV = true
+        let lumRes = try Exporter.batchExportWithProgress(
+            samples: [sample], settings: settings, roisBySample: [:], sharedROI: nil,
+            options: lumOpts, to: lumDir, isCancelled: { false }, onProgress: nil)
+        try require(!lumRes.cancelled && lumRes.written == 4, "Luminescence batch export count")
+        try require(FileManager.default.fileExists(atPath: lumDir.appendingPathComponent("Fixture_luminescence.png").path),
+                    "Missing luminescence PNG")
+        let cancelDir = root.appendingPathComponent("cancel-batch")
+        try FileManager.default.createDirectory(at: cancelDir, withIntermediateDirectories: false)
+        var steps = 0
+        let cancelRes = try Exporter.batchExportWithProgress(
+            samples: [sample, sample], settings: settings, roisBySample: [:], sharedROI: nil,
+            options: lumOpts, to: cancelDir, isCancelled: { steps >= 1 }, onProgress: { done, _ in steps = done })
+        try require(cancelRes.cancelled && cancelRes.written == 1, "Batch export cancellation semantics")
+
+        // Verify 300 DPI TIFF export across all 4 rendered modes (overlay, luminescence, cutout with alpha, brightfield), grid & colorbar.
+        let tiffDir = root.appendingPathComponent("tiff-rendered-batch")
+        try FileManager.default.createDirectory(at: tiffDir, withIntermediateDirectories: false)
+        var tiffOpts = Exporter.BatchExportOptions()
+        tiffOpts.imageFormat = .tiff
+        tiffOpts.exportOverlay = true
+        tiffOpts.exportOverlayWithScale = true
+        tiffOpts.exportLuminescence = true
+        tiffOpts.exportCutout = true
+        tiffOpts.exportBrightfield = true
+        tiffOpts.exportGrid = true
+        tiffOpts.gridDisplayMode = .overlay
+        tiffOpts.exportColorbar = true
+        tiffOpts.exportMetadataCSV = true
+        let tiffWritten = try Exporter.batchExport(
+            samples: [sample], settings: settings, roisBySample: [:], sharedROI: nil,
+            options: tiffOpts, to: tiffDir)
+        try require(tiffWritten == 8, "Expected 8 files for full TIFF batch export, got \(tiffWritten)")
+        for fname in [
+            "Fixture_overlay.tif", "Fixture_with_scale.tif", "Fixture_luminescence.tif",
+            "Fixture_cutout.tif", "Fixture_brightfield.tif", "00_Figure_Grid.tif", "00_Colorbar.tif",
+        ] {
+            let fURL = tiffDir.appendingPathComponent(fname)
+            try require(FileManager.default.fileExists(atPath: fURL.path), "Missing exported TIFF: \(fname)")
+            let src = CGImageSourceCreateWithURL(fURL as CFURL, nil)!
+            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as! [CFString: Any]
+            try require(abs((props[kCGImagePropertyDPIWidth] as? Double ?? 0) - 300) < 0.1, "TIFF 300 DPI missing for \(fname)")
+            if fname == "Fixture_cutout.tif" {
+                try require(props[kCGImagePropertyHasAlpha] as? Bool == true, "Cutout TIFF alpha missing")
+            }
+        }
+        // Verify rendered TIFF files are NOT mistaken for raw 16-bit luminescence data on folder scan.
+        let (reloadedFromTiff, reloadErrors) = BLT2Parser.discoverAndLoad(urls: [tiffDir])
+        try require(reloadedFromTiff.isEmpty && reloadErrors.isEmpty, "Rendered TIFFs must be ignored by raw folder scan")
+
+        // Verify luminescence-only sample can batch-export *_with_scale composite in TIFF without brightfield.
+        let noBFDir = root.appendingPathComponent("nobf-composite")
+        try FileManager.default.createDirectory(at: noBFDir, withIntermediateDirectories: false)
+        let rawLumURL = noBFDir.appendingPathComponent("LumOnly_luminescence_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: sample.luminescence, width: sample.width, height: sample.height, to: rawLumURL)
+        let lumOnly = try BLT2Parser.parseTIFFPair(rawURL: rawLumURL)
+        try require(lumOnly.brightfield == nil, "Expected luminescence-only fixture")
+        var noBFOpts = Exporter.BatchExportOptions()
+        noBFOpts.imageFormat = .tiff
+        noBFOpts.exportOverlay = false
+        noBFOpts.exportOverlayWithScale = true
+        noBFOpts.exportCutout = false
+        noBFOpts.exportGrid = false
+        noBFOpts.exportColorbar = false
+        noBFOpts.exportMetadataCSV = false
+        try require(!noBFOpts.requiresBrightfield, "Composite with scale must not require brightfield")
+        let noBFWritten = try Exporter.batchExport(
+            samples: [lumOnly], settings: settings, roisBySample: [:], sharedROI: nil,
+            options: noBFOpts, to: noBFDir)
+        try require(noBFWritten == 1 && FileManager.default.fileExists(atPath: noBFDir.appendingPathComponent("\(lumOnly.displayName)_with_scale.tif").path),
+                    "Missing luminescence-only composite TIFF")
+        print("PASS: asymmetric pixel crop, proportional grid, PNG/TIFF all modes, no-BF composite, small colorbar, cancel and raw TIFF")
     }
 
     static func verifyTIFFAndStatistics(in root: URL) throws {

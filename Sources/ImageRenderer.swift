@@ -44,6 +44,34 @@ struct ROIStats: Sendable {
     let stdDev: Double
 }
 
+/// Shared across samples at their own resolution. Pixel coordinates start at the top left.
+struct ImageCrop: Equatable, Sendable {
+    var left = 0.0
+    var right = 0.0
+    var top = 0.0
+    var bottom = 0.0
+
+    static let full = ImageCrop()
+    static let centered = ImageCrop(left: 0.14, right: 0.14, top: 0.06, bottom: 0.06)
+    static let minimumPixels = 16
+
+    func pixelRect(width: Int, height: Int) -> (x0: Int, y0: Int, w: Int, h: Int) {
+        func axis(_ length: Int, _ start: Double, _ end: Double) -> (Int, Int) {
+            let available = max(0, length - Self.minimumPixels)
+            func pixels(_ value: Double) -> Int {
+                guard value.isFinite else { return 0 }
+                return Int((Double(length) * min(max(value, 0), 1)).rounded())
+            }
+            let offset = min(pixels(start), available)
+            let trailing = min(pixels(end), available - offset)
+            return (offset, length - offset - trailing)
+        }
+        let (x, w) = axis(width, left, right)
+        let (y, h) = axis(height, top, bottom)
+        return (x, y, w, h)
+    }
+}
+
 struct RenderSettings: Equatable, Sendable {
     var useUnifiedScale: Bool = true
     var scaleMin: Double = 700
@@ -57,10 +85,7 @@ struct RenderSettings: Equatable, Sendable {
     var bfBrightness: Double = 0.0
     var bfContrast: Double = 1.0
     var bfAutoLevel: Bool = true
-    var cropTop: Double = 0.0
-    var cropBottom: Double = 0.0
-    var cropLeft: Double = 0.0
-    var cropRight: Double = 0.0
+    var crop = ImageCrop.full
     var colorbarTheme: ColorbarTheme = .white
     var colorbarUnit: String = "Counts"
     var scientificNotation: Bool = false
@@ -82,10 +107,7 @@ struct RenderSettings: Equatable, Sendable {
         let bfBrightness: Double
         let bfContrast: Double
         let bfAutoLevel: Bool
-        let cropTop: Double
-        let cropBottom: Double
-        let cropLeft: Double
-        let cropRight: Double
+        let crop: ImageCrop
     }
 
     struct ColorbarKey: Equatable {
@@ -113,10 +135,7 @@ struct RenderSettings: Equatable, Sendable {
             bfBrightness: bfBrightness,
             bfContrast: bfContrast,
             bfAutoLevel: bfAutoLevel,
-            cropTop: cropTop,
-            cropBottom: cropBottom,
-            cropLeft: cropLeft,
-            cropRight: cropRight
+            crop: crop
         )
     }
 
@@ -142,10 +161,6 @@ struct RenderSettings: Equatable, Sendable {
         softEdgeFeather = min(max(softEdgeFeather.isFinite ? softEdgeFeather : 0.0, 0.0), 0.25)
         bfBrightness = min(max(bfBrightness.isFinite ? bfBrightness : 0.0, -0.4), 0.4)
         bfContrast = min(max(bfContrast.isFinite ? bfContrast : 1.0, 0.5), 2.5)
-        cropLeft = min(max(cropLeft.isFinite ? cropLeft : 0.0, 0.0), 0.42)
-        cropRight = min(max(cropRight.isFinite ? cropRight : 0.0, 0.0), 0.42)
-        cropTop = min(max(cropTop.isFinite ? cropTop : 0.0, 0.0), 0.42)
-        cropBottom = min(max(cropBottom.isFinite ? cropBottom : 0.0, 0.0), 0.42)
         gridColumns = min(max(gridColumns, 1), 10)
     }
 
@@ -164,16 +179,7 @@ struct RenderSettings: Equatable, Sendable {
     }
 
     func cropPixelRect(width: Int, height: Int) -> (x0: Int, y0: Int, w: Int, h: Int) {
-        let clampedL = min(max(cropLeft.isFinite ? cropLeft : 0.0, 0.0), 0.42)
-        let clampedR = min(max(cropRight.isFinite ? cropRight : 0.0, 0.0), 0.42)
-        let clampedT = min(max(cropTop.isFinite ? cropTop : 0.0, 0.0), 0.42)
-        let clampedB = min(max(cropBottom.isFinite ? cropBottom : 0.0, 0.0), 0.42)
-
-        let x0 = Int((Double(width) * clampedL).rounded())
-        let x1 = max(x0 + 16, width - Int((Double(width) * clampedR).rounded()))
-        let y0 = Int((Double(height) * clampedT).rounded())
-        let y1 = max(y0 + 16, height - Int((Double(height) * clampedB).rounded()))
-        return (x0, y0, max(1, min(x1, width) - x0), max(1, min(y1, height) - y0))
+        crop.pixelRect(width: width, height: height)
     }
 }
 
@@ -553,13 +559,14 @@ enum ImageRenderer {
         guard let mainImg = renderSample(sample, settings: settings) else { return nil }
         let (lo, hi) = settings.effectiveRange(for: sample)
         let barW = max(220, Int(Double(mainImg.width) * 0.22))
-        guard let barImg = renderColorbar(lo: lo, hi: hi, settings: settings, width: barW, height: mainImg.height)
+        // Ensure small cropped heights still produce a legible colorbar while keeping the sample at exact 1:1 pixels.
+        let totalH = max(mainImg.height, 260)
+        guard let barImg = renderColorbar(lo: lo, hi: hi, settings: settings, width: barW, height: totalH)
         else {
             return nil
         }
 
         let totalW = mainImg.width + barW
-        let totalH = mainImg.height
         guard
             let ctx = CGContext(
                 data: nil,
@@ -583,8 +590,10 @@ enum ImageRenderer {
             ctx.clear(CGRect(x: 0, y: 0, width: totalW, height: totalH))
         }
 
+        let mainY = (totalH - mainImg.height) / 2
         if settings.displayMode == .cutout { ctx.clear(CGRect(x: 0, y: 0, width: mainImg.width, height: totalH)) }
-        ctx.draw(mainImg, in: CGRect(x: 0, y: 0, width: mainImg.width, height: totalH))
+        ctx.interpolationQuality = .none
+        ctx.draw(mainImg, in: CGRect(x: 0, y: mainY, width: mainImg.width, height: mainImg.height))
         ctx.draw(barImg, in: CGRect(x: mainImg.width, y: 0, width: barW, height: totalH))
         return ctx.makeImage()
     }

@@ -16,10 +16,11 @@ The GitHub build is free, with no StoreKit dependency, Developer ID certificate 
 
 ## 使用
 
-1. 打开或拖入 `.blt2` 文件，也可选中实验文件夹。同一目录有 BLT2 时优先读取 BLT2，文件夹扫描向下两层。
+1. 打开或拖入 `.blt2` 文件，也可选中实验文件夹。同一目录有 BLT2 时优先读取 BLT2，文件夹扫描向下两层。左侧样本列表支持上下拖动、右键或 `⌥⌘↑`/`⌥⌘↓` 手动调整顺序，拼图与导出顺序会同步更新。
 2. 使用 TIFF 时，选择原始的单通道无符号 16 位发光图。要补充明场，可同时选中配对文件，或打开所在目录。重新打开同一路径会刷新数据。图像尺寸改变时会清除该样本的单图 ROI。
-3. 在右侧调整标尺和配色。拼图使用统一范围。批量导出的叠图和拼图要求所选样本都有明场。缺少明场时，可切换到发光图或透明层，单独导出拼图。
-4. 在单图下选择 ROI 工具并拖动。共用 ROI 使用相同的原图坐标，不执行图像配准。裁切和缩放只改变显示范围。“复制当前”只复制当前样本，从旁边的菜单可复制勾选样本的 ROI 表格。
+3. 在右侧调整标尺和配色。拼图使用全组统一标尺且不覆盖单图设置。单图与批量导出均支持 300 DPI PNG 与无损 TIFF（覆盖叠图、发光图、透明层、明场图、标尺与可选模式拼图）；缺少明场时可导出组合图（发光 + 标尺）、发光图、透明层和发光/透明拼图。
+4. 在右侧「定量」页签（或按 `⇧⌘R`）选择椭圆或矩形工具后在单图上拖动框选，拖框内可按整像素平移已有 ROI；裁切、样本排序与 ROI 调整均支持 `⌘Z` / `⇧⌘Z` 撤销重做。共用 ROI 使用相同的原图坐标，不执行图像配准。裁切和缩放只改变显示范围。定量卡片提供实时读数，可一键复制当前或勾选样本的 ROI 表格。
+5. 在「裁切导出」中点「调整裁切」，拖动原图上的边或角调整大小，拖动框内移动选区。也可以直接输入四边各自裁掉的像素数。点「完成」后，各样本按相同比例裁切，原始 TIFF 和 ROI 读数不变。
 
 **如何解释读数**　总计数与均值来自原始像素。超阈值和为 ROI 内各像素 `max(原始值 − 标尺下限, 0)` 之和，随下限变化。统一标尺不会校正曝光时间、增益或仪器响应。配色是近似显示方案。拼图预览缩小时保留局部峰值，请用单图和原始数据核对细节。
 
@@ -61,7 +62,7 @@ To check workspace refresh, ROI copying and export options on macOS, run
 
 ```sh
 xcrun swiftc -swift-version 6 -O Sources/AppState.swift Sources/BLT2Parser.swift \
-  Sources/Colormaps.swift Sources/ContentView.swift Sources/Exporter.swift \
+  Sources/Colormaps.swift Sources/ContentView.swift Sources/CropEditor.swift Sources/Exporter.swift \
   Sources/ImageRenderer.swift Sources/WorkspaceStyle.swift Tests/VerifyWorkspace.swift -o build/VerifyWorkspace
 build/VerifyWorkspace
 ```

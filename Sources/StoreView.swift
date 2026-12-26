@@ -5,7 +5,6 @@ struct StoreWorkspace: View {
     @ObservedObject var state: AppState
     @ObservedObject var store: StorePurchases
     @Environment(\.scenePhase) private var phase
-    @State private var showingOffer = false
 
     var body: some View {
         Group {
@@ -17,7 +16,7 @@ struct StoreWorkspace: View {
                                 Image(systemName: "clock")
                                 Text("试用至 \(end.formatted(date: .abbreviated, time: .shortened))")
                                 Spacer()
-                                Button("永久解锁…") { showingOffer = true }
+                                Button("永久解锁…") { state.showingStoreOffer = true }
                                     .buttonStyle(.borderedProminent)
                                     .buttonBorderShape(.capsule)
                             }
@@ -26,8 +25,8 @@ struct StoreWorkspace: View {
                             .background(.bar)
                         }
                     }
-                    .sheet(isPresented: $showingOffer) {
-                        StoreOffer(store: store, dismiss: { showingOffer = false })
+                    .sheet(isPresented: $state.showingStoreOffer) {
+                        StoreOffer(store: store, dismiss: { state.showingStoreOffer = false })
                     }
             } else {
                 StoreOffer(store: store)
@@ -35,10 +34,10 @@ struct StoreWorkspace: View {
                     .background(.background)
             }
         }
-        .frame(minWidth: 1000, minHeight: 600)
+        .frame(minWidth: store.access.allowsWork(at: Date()) ? state.minimumWindowWidth : 520, minHeight: 600)
         .onAppear { store.start() }
         .onChange(of: store.access, initial: true) { _, newValue in
-            showingOffer = false
+            state.showingStoreOffer = false
             state.accessChanged(newValue)
         }
         .onChange(of: phase) { _, value in

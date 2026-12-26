@@ -6,71 +6,198 @@ struct ContentView: View {
     @ObservedObject var state: AppState
     @State private var isDropTargeted = false
 
-    @State private var inspectorVisible = true
-    @State private var sidebarVisible = true
-
     var body: some View {
         Group {
             if state.samples.isEmpty {
                 EmptyCanvasView(state: state)
             } else {
                 HSplitView {
-                    if sidebarVisible {
+                    if state.sidebarVisible {
                         SidebarView(state: state)
-                            .frame(minWidth: 212, idealWidth: 228, maxWidth: 280)
+                            .frame(minWidth: 180, idealWidth: 228, maxWidth: 420)
+                            .disabled(state.isCropping)
                     }
-                    CenterWorkspaceView(state: state)
-                        .frame(minWidth: 475, idealWidth: 680)
-                    if inspectorVisible {
+                    Group {
+                        if state.isCropping, let sample = state.activeSample {
+                            CropCanvas(state: state, sample: sample)
+                        } else {
+                            CenterWorkspaceView(state: state)
+                        }
+                    }
+                    .frame(minWidth: 465, idealWidth: 680)
+                    if state.inspectorVisible {
                         InspectorView(state: state)
-                            .frame(minWidth: 300, idealWidth: 316, maxWidth: 360)
-                    }
-                }
-                .navigationTitle(state.viewMode == .grid ? "拼图" : state.activeSample?.displayName ?? "OpenBLT2")
-                .navigationSubtitle("已选 \(state.selectedSamples.count) / \(state.samples.count)")
-                .toolbar(id: "Workspace") {
-                    ToolbarItem(id: "samples", placement: .navigation) {
-                        Button {
-                            sidebarVisible.toggle()
-                        } label: {
-                            Label("样本列表", systemImage: "sidebar.left")
-                        }
-                        .keyboardShortcut("s", modifiers: [.control, .command])
-                        .help("显示或隐藏样本列表 (⌃⌘S)")
-                    }
-                    ToolbarItem(id: "open", placement: .navigation) {
-                        Button {
-                            state.presentOpenPanel()
-                        } label: {
-                            Label("添加样本", systemImage: "folder.badge.plus")
-                        }.help("添加样本或文件夹 (⌘O)")
-                    }
-                    ToolbarItem(id: "export") {
-                        Button {
-                            state.showBatchOptions()
-                        } label: {
-                            Label("批量导出", systemImage: "square.and.arrow.up")
-                        }
-                        .disabled(state.selectedSamples.isEmpty)
-                        .help("批量导出 (⇧⌘E)")
-                    }
-                    ToolbarItem(id: "inspector") {
-                        Button {
-                            inspectorVisible.toggle()
-                        } label: {
-                            Label("检查器", systemImage: "sidebar.right")
-                        }
-                        .keyboardShortcut("i", modifiers: [.option, .command])
-                        .help("显示或隐藏检查器 (⌥⌘I)")
+                            .frame(minWidth: 280, idealWidth: 316, maxWidth: 500)
                     }
                 }
             }
         }
-        .frame(minWidth: 1000, minHeight: 600)
-        .background(.background)
+        .navigationTitle(
+            state.samples.isEmpty
+                ? "OpenBLT2"
+                : (state.viewMode == .grid ? "拼图" : state.activeSample?.displayName ?? "OpenBLT2")
+        )
+        .navigationSubtitle(
+            state.samples.isEmpty ? "" : "已选 \(state.selectedSamples.count) / \(state.samples.count)"
+        )
+        .toolbar(id: "WorkspaceToolbar") {
+            ToolbarItem(id: "samples") {
+                Button {
+                    state.sidebarVisible.toggle()
+                } label: {
+                    Label("样本列表", systemImage: "sidebar.left")
+                }
+                .disabled(state.samples.isEmpty || state.isCropping)
+                .help("显示或隐藏样本列表 (⌃⌘S)")
+            }
+            ToolbarItem(id: "open") {
+                Button {
+                    state.presentOpenPanel()
+                } label: {
+                    Label("添加样本", systemImage: "folder.badge.plus")
+                }
+                .disabled(state.isCropping)
+                .help("添加样本或文件夹 (⌘O)")
+            }
+            if #available(macOS 26.0, *) {
+                ToolbarSpacer(.flexible)
+            }
+            ToolbarItem(id: "viewMode") {
+                Picker("视图", selection: $state.viewMode) {
+                    ForEach(WorkspaceViewMode.allCases) { m in Text(m.rawValue).tag(m) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(state.samples.isEmpty || state.isCropping)
+                .help("切换单图或拼图视图 (⌘1 / ⌘2)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "displayMode") {
+                Picker("显示模式", selection: $state.displayMode) {
+                    ForEach(DisplayMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                            .disabled(mode.requiresBrightfield && !state.canDisplayBrightfield)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(state.samples.isEmpty || state.isCropping)
+                .help("切换显示模式")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "crop") {
+                Button {
+                    state.beginCrop()
+                } label: {
+                    Label("调整裁切", systemImage: "crop")
+                }
+                .disabled(state.activeSample == nil || state.isCropping)
+                .help("调整裁切 (⇧⌘K)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "roi") {
+                Button {
+                    state.openROIMeasurement()
+                } label: {
+                    Label("ROI 定量", systemImage: "scope")
+                }
+                .disabled(state.activeSample == nil || state.isCropping)
+                .help("打开 ROI 定量测量面板 (⇧⌘R)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "undo") {
+                Button {
+                    state.undo()
+                } label: {
+                    Label("撤销", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!state.canUndo || state.isCropping)
+                .help("撤销 (⌘Z)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "redo") {
+                Button {
+                    state.redo()
+                } label: {
+                    Label("重做", systemImage: "arrow.uturn.forward")
+                }
+                .disabled(!state.canRedo || state.isCropping)
+                .help("重做 (⇧⌘Z)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "zoomOut") {
+                Button {
+                    state.zoomOut()
+                } label: {
+                    Label("缩小", systemImage: "minus.magnifyingglass")
+                }
+                .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale <= 0.5)
+                .help("缩小 (⌘-)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "zoomReset") {
+                Button {
+                    state.resetZoom()
+                } label: {
+                    Label("适应窗口", systemImage: "1.magnifyingglass")
+                }
+                .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping)
+                .help("适应窗口 (⌘0)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "zoomIn") {
+                Button {
+                    state.zoomIn()
+                } label: {
+                    Label("放大", systemImage: "plus.magnifyingglass")
+                }
+                .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale >= 4)
+                .help("放大 (⌘+)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "exportCurrent") {
+                Button {
+                    state.exportCompositeWithScale()
+                } label: {
+                    Label("导出组合图", systemImage: "photo")
+                }
+                .disabled(state.activeSample == nil || state.isCropping)
+                .help("导出组合图：明场 + 发光 + 标尺 (⌘E)")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "exportGrid") {
+                Button {
+                    state.exportFigureGridNow()
+                } label: {
+                    Label("导出拼图", systemImage: "square.grid.2x2")
+                }
+                .disabled(state.selectedSamples.isEmpty || state.isCropping || !state.effectiveUseUnifiedScale ||
+                    (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
+                .help("导出多样本拼图 (\(state.exportImageFormat.rawValue))")
+            }
+            .defaultCustomization(.hidden)
+            ToolbarItem(id: "export") {
+                Button {
+                    state.showBatchOptions()
+                } label: {
+                    Label("批量导出", systemImage: "square.and.arrow.up")
+                }
+                .disabled(state.isCropping || state.selectedSamples.isEmpty)
+                .help("批量导出 (⇧⌘E)")
+            }
+            ToolbarItem(id: "inspector") {
+                Button {
+                    state.inspectorVisible.toggle()
+                } label: {
+                    Label("检查器", systemImage: "sidebar.right")
+                }
+                .disabled(state.samples.isEmpty || state.isCropping)
+                .help("显示或隐藏检查器 (⌥⌘I)")
+            }
+        }
         .disabled(state.isBusy)
+        .frame(minWidth: state.minimumWindowWidth, minHeight: 600)
+        .background(.background)
         .overlay {
-            if isDropTargeted {
+            if isDropTargeted && !state.isCropping {
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
                     .background(Color.accentColor.opacity(0.08))
@@ -83,10 +210,24 @@ struct ContentView: View {
                 ZStack {
                     Color.black.opacity(0.22)
                     HStack(spacing: 12) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(state.busyLabel.isEmpty ? "处理中..." : state.busyLabel)
+                        if let progress = state.busyProgress {
+                            ProgressView(value: progress)
+                                .frame(width: 96)
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text(state.busyLabel.isEmpty ? "处理中…" : state.busyLabel)
                             .font(.callout.weight(.medium))
+                            .monospacedDigit()
+                        if state.canCancelBusy {
+                            Button("取消") {
+                                state.cancelBusyOperation()
+                            }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                        }
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
@@ -95,19 +236,22 @@ struct ContentView: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
+            guard !state.isCropping, !state.isBusy else { return false }
             let files = urls.filter(\.isFileURL)
             guard !files.isEmpty else { return false }
             state.openURLs(files)
             return true
         } isTargeted: { active in
-            isDropTargeted = active
+            isDropTargeted = active && !state.isCropping && !state.isBusy
         }
         // Fine-grained reactive updates: only re-render what actually changed
-        .onChange(of: state.displaySettings.pixelKey) { _, _ in
+        .onChange(of: state.previewSettings.pixelKey) { _, _ in
             state.scheduleSingleRender(debounceMs: 12)
+        }
+        .onChange(of: state.displaySettings.pixelKey) { _, _ in
             state.scheduleGridRender(debounceMs: 45)
         }
-        .onChange(of: state.settings.colorbarKey) { _, _ in
+        .onChange(of: state.displaySettings.colorbarKey) { _, _ in
             state.scheduleColorbarRender()
         }
         .onChange(of: state.displayMode) { _, _ in state.scheduleColorbarRender() }
@@ -123,7 +267,7 @@ struct ContentView: View {
             BatchExportSheet(state: state)
         }
         .alert(
-            "提示",
+            state.alertTitle,
             isPresented: Binding(
                 get: { state.errorMessage != nil },
                 set: { if !$0 { state.errorMessage = nil } }
@@ -139,6 +283,18 @@ struct ContentView: View {
 // MARK: - Left Sidebar
 struct SidebarView: View {
     @ObservedObject var state: AppState
+    @State private var confirmClearAll = false
+
+    private var activeSelection: Binding<UUID?> {
+        Binding(
+            get: { state.activeSample?.id },
+            set: { next in
+                // Keep an active sample selected whenever samples exist so render task ID checks stay aligned.
+                guard let next else { return }
+                state.activeSampleID = next
+            }
+        )
+    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -150,6 +306,20 @@ struct SidebarView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("已选 \(state.selectedSampleIDs.count) 个，共 \(state.samples.count) 个")
                     Spacer(minLength: 4)
+                    if state.samples.count > 1 {
+                        Menu {
+                            Button("按名称排序") { state.sortSamplesByName() }
+                            Button("按峰值从高到低排序") { state.sortSamplesByPeak() }
+                            Divider()
+                            Button("反转当前顺序") { state.reverseSamplesOrder() }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .accessibilityLabel("排序样本")
+                        .help("排序样本（也可在列表中直接上下拖动调整顺序）")
+                    }
                     Button {
                         state.presentOpenPanel()
                     } label: {
@@ -158,52 +328,74 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.circle)
-                    .help("添加 BLT2、16 位 TIFF 或实验文件夹 (⌘O)")
+                    .help("添加 BLT2、16 位原始 TIFF 或实验文件夹 (⌘O)")
                 }
                 HStack(spacing: 8) {
                     CapsuleAction(state.selectedSampleIDs.count == state.samples.count ? "取消全选" : "全选") {
                         state.toggleSelectAll()
                     }
                     Button(role: .destructive) {
-                        state.clearAllSamples()
+                        confirmClearAll = true
                     } label: {
-                        Text("清空").frame(maxWidth: .infinity)
+                        Text("清空")
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
-                    .help("从工作区移除所有样本，保留原文件")
+                    .help("从工作区移除全部样本，保留原文件")
                 }
             }
             .padding(14)
             .workspaceSurface()
 
-            List(state.samples) { sample in
-                SampleRow(
-                    sample: sample,
-                    isActive: state.activeSample?.id == sample.id,
-                    isChecked: state.selectedSampleIDs.contains(sample.id),
-                    onToggleCheck: {
-                        if state.selectedSampleIDs.contains(sample.id) {
-                            state.selectedSampleIDs.remove(sample.id)
-                        } else {
-                            state.selectedSampleIDs.insert(sample.id)
-                        }
-                        state.scheduleGridRender(debounceMs: 0)
-                    },
-                    onSelect: { state.activeSampleID = sample.id },
-                    onRemove: { state.removeSample(sample.id) }
-                )
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+            List(selection: activeSelection) {
+                ForEach(state.samples) { sample in
+                    SampleRow(
+                        sample: sample,
+                        isActive: state.activeSample?.id == sample.id,
+                        isChecked: state.selectedSampleIDs.contains(sample.id),
+                        canReorder: state.samples.count > 1,
+                        canMoveUp: state.canMoveSample(sample.id, delta: -1),
+                        canMoveDown: state.canMoveSample(sample.id, delta: 1),
+                        onToggleCheck: {
+                            if state.selectedSampleIDs.contains(sample.id) {
+                                state.selectedSampleIDs.remove(sample.id)
+                            } else {
+                                state.selectedSampleIDs.insert(sample.id)
+                            }
+                            state.scheduleGridRender(debounceMs: 0)
+                        },
+                        onMoveUp: { state.moveSample(sample.id, delta: -1) },
+                        onMoveDown: { state.moveSample(sample.id, delta: 1) },
+                        onMoveTop: { state.moveSampleToEdge(sample.id, top: true) },
+                        onMoveBottom: { state.moveSampleToEdge(sample.id, top: false) },
+                        onRemove: { state.removeSample(sample.id) }
+                    )
+                    .tag(sample.id)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
+                }
+                .onMove { indices, newOffset in
+                    state.moveSamples(fromOffsets: indices, toOffset: newOffset)
+                }
             }
-            .listStyle(.plain)
+            .listStyle(.inset)
             .scrollContentBackground(.hidden)
-            .padding(.vertical, 6)
+            .padding(6)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .workspaceSurface()
         }
         .padding(12)
         .background(.background)
+        .alert("从工作区移除全部 \(state.samples.count) 个样本？", isPresented: $confirmClearAll) {
+            Button("取消", role: .cancel) {}
+            Button("清空工作区", role: .destructive) {
+                state.clearAllSamples()
+            }
+        } message: {
+            Text("原文件将保留，当前 ROI 和裁切设置将清除。")
+        }
     }
 }
 
@@ -211,9 +403,17 @@ struct SampleRow: View {
     let sample: BLT2Sample
     let isActive: Bool
     let isChecked: Bool
+    let canReorder: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
     let onToggleCheck: () -> Void
-    let onSelect: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+    let onMoveTop: () -> Void
+    let onMoveBottom: () -> Void
     let onRemove: () -> Void
+
+    @State private var isHovered = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -224,39 +424,49 @@ struct SampleRow: View {
             .toggleStyle(.checkbox)
             .labelsHidden()
 
-            Button(action: onSelect) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) {
-                        Text(sample.displayName)
-                            .font(.body.weight(isActive ? .semibold : .regular))
-                            .foregroundStyle(isActive ? Color.accentColor : .primary)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 0)
-                        Text(sample.sourceFormat)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Text(sample.displayName)
+                        .font(.body.weight(isActive ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if canReorder && isHovered {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
-                    let peak = "峰值 \(sample.lumActualMax.formatted())"
-                    let exposure = sample.exposureMs == nil ? "" : " · \(sample.formattedExposure)"
-                    Text(peak + exposure)
-                        .font(.footnote.monospacedDigit())
-                        .minimumScaleFactor(0.91)
+                    Text(sample.sourceFormat)
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .help(peak + exposure)
+                        .fixedSize()
                 }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
+                let peak = "峰值 \(sample.lumActualMax.formatted())"
+                let exposure = sample.exposureMs == nil ? "" : " · \(sample.formattedExposure)"
+                Text(peak + exposure)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help(peak + exposure)
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(isActive ? .isSelected : [])
-            .help(sample.url.lastPathComponent)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .help(canReorder ? "\(sample.url.lastPathComponent)（可上下拖动调整顺序）" : sample.url.lastPathComponent)
         }
-        .padding(.horizontal, 10)
-        .background(Color.accentColor.opacity(isActive ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 6)
+        .onHover { isHovered = $0 }
+        .accessibilityAction(named: "上移一位") { if canMoveUp { onMoveUp() } }
+        .accessibilityAction(named: "下移一位") { if canMoveDown { onMoveDown() } }
         .contextMenu {
+            if canReorder {
+                Button("上移一位", action: onMoveUp).disabled(!canMoveUp)
+                Button("下移一位", action: onMoveDown).disabled(!canMoveDown)
+                Button("移到顶部", action: onMoveTop).disabled(!canMoveUp)
+                Button("移到底部", action: onMoveBottom).disabled(!canMoveDown)
+                Divider()
+            }
             Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([sample.url]) }
             Divider()
             Button("从列表移除", role: .destructive, action: onRemove)
@@ -273,7 +483,8 @@ struct CenterWorkspaceView: View {
             HStack(spacing: 12) {
                 Picker("视图", selection: $state.viewMode) {
                     ForEach(WorkspaceViewMode.allCases) { m in Text(m.rawValue).tag(m) }
-                }.frame(width: 122)
+                }
+                .fixedSize()
                 Spacer(minLength: 0)
                 Picker("显示", selection: $state.displayMode) {
                     ForEach(DisplayMode.allCases) { mode in
@@ -281,56 +492,51 @@ struct CenterWorkspaceView: View {
                             .disabled(mode.requiresBrightfield && !state.canDisplayBrightfield)
                     }
                 }
-                .frame(width: 265)
+                .fixedSize()
                 .help(state.canDisplayBrightfield ? "切换显示模式" : "缺少明场时仅可查看发光图或透明层")
             }
             .labelsHidden()
             .pickerStyle(.segmented)
             .controlSize(.large)
             .frame(minHeight: 56)
+
             if state.viewMode == .single {
                 SingleViewerPane(state: state)
-                HStack(spacing: 10) {
-                    Picker("ROI", selection: $state.activeTool) {
-                        ForEach(ROIShape.allCases) { tool in Text(tool.rawValue).tag(tool) }
+                HStack(spacing: 6) {
+                    Button {
+                        state.zoomOut()
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                            .frame(minWidth: 26, minHeight: 26)
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 192)
-                    Toggle(
-                        "共用",
-                        isOn: Binding(
-                            get: { state.shareROIAcrossSamples },
-                            set: { shared in
-                                if shared { state.sharedROI = state.activeROI }
-                                state.shareROIAcrossSamples = shared
-                            })
-                    )
-                    .toggleStyle(.checkbox)
-                    .help("所有样本共用原图坐标中的同一个 ROI")
+                    .disabled(state.zoomScale <= 0.5)
+                    .accessibilityLabel("缩小")
+                    .help("缩小 (⌘-)")
+
+                    Button("\(Int(state.zoomScale * 100))%") {
+                        state.resetZoom()
+                    }
+                    .monospacedDigit()
+                    .fixedSize()
+                    .frame(minWidth: 44, minHeight: 26)
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+                    .accessibilityLabel("适应窗口，当前 \(Int(state.zoomScale * 100))%")
+                    .help("适应窗口 (⌘0)")
+
                     Button {
-                        state.setActiveROI(nil)
+                        state.zoomIn()
                     } label: {
-                        Label("清除 ROI", systemImage: "eraser")
-                    }.disabled(state.activeROI == nil).help("清除 ROI")
-                    Divider().frame(height: 16)
-                    Button {
-                        state.zoomScale = max(0.5, state.zoomScale - 0.25)
-                    } label: {
-                        Label("缩小", systemImage: "minus.magnifyingglass")
-                    }.disabled(state.zoomScale <= 0.5)
-                    Button("\(Int(state.zoomScale * 100))%") { state.zoomScale = 1 }
-                        .monospacedDigit().frame(width: 44).help("适应窗口")
-                    Button {
-                        state.zoomScale = min(4, state.zoomScale + 0.25)
-                    } label: {
-                        Label("放大", systemImage: "plus.magnifyingglass")
-                    }.disabled(state.zoomScale >= 4)
+                        Image(systemName: "plus.magnifyingglass")
+                            .frame(minWidth: 26, minHeight: 26)
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .disabled(state.zoomScale >= 4)
+                    .accessibilityLabel("放大")
+                    .help("放大 (⌘+)")
                 }
-                .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
-                .controlSize(.small)
-                .padding(.horizontal, 14).padding(.vertical, 8)
+                .padding(.horizontal, 10).padding(.vertical, 4)
                 .workspaceHUD().padding(.vertical, 10)
             } else {
                 GridViewerPane(state: state)
@@ -359,7 +565,7 @@ struct EmptyCanvasView: View {
                     }
                 }
                 .controlSize(.large)
-                Text(state.statusBanner ?? "也可拖入 BLT2、16 位 TIFF 或实验文件夹")
+                Text(state.statusBanner ?? "也可拖入 BLT2、16 位原始 TIFF 或实验文件夹")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -373,19 +579,27 @@ struct EmptyCanvasView: View {
 
 struct SingleViewerPane: View {
     @ObservedObject var state: AppState
+    @Environment(\.colorScheme) private var scheme
+    @State private var roiDragDraft: ROIRegion? = nil
+    @State private var draggingExistingROI: ROIRegion? = nil
+    @State private var dragStarted = false
+    @State private var pinchBaseZoom: CGFloat? = nil
 
     var body: some View {
         HStack(spacing: 0) {
             GeometryReader { geo in
                 ZStack {
-                    if state.displayMode == .cutout {
+                    if state.currentImageSettings.displayMode == .cutout {
                         CheckerboardBackground()
                     } else {
-                        Color(white: state.settings.colorbarTheme == .black ? 0.06 : 0.96)
+                        Color(white: scheme == .dark ? 0.10 : 0.94)
                     }
 
-                    if let cgImg = state.activeCGImage, let sample = state.activeSample {
-                        let crop = state.settings.cropPixelRect(width: sample.width, height: sample.height)
+                    if let frame = state.activeRenderedFrame, let sample = state.activeSample {
+                        let expectedCrop = state.settings.cropPixelRect(width: sample.width, height: sample.height)
+                        let frameReady = frame.sampleID == sample.id && frame.cropRect == expectedCrop
+                        let cgImg = frame.image
+                        let crop = frame.cropRect
                         // Keep the whole image inside the rounded canvas, even at the scroll limits.
                         let inset: CGFloat = 12
                         let viewport = CGSize(
@@ -400,12 +614,13 @@ struct SingleViewerPane: View {
 
                         ScrollView([.horizontal, .vertical]) {
                             ZStack {
-                                Image(decorative: cgImg, scale: 1.0)
+                                let displayedROI = roiDragDraft ?? state.activeROI
+                                let baseImage = Image(decorative: cgImg, scale: 1.0)
                                     .resizable()
                                     .interpolation(.high)
                                     .frame(width: displaySize.width, height: displaySize.height)
                                     .overlay {
-                                        if let roi = state.activeROI {
+                                        if frameReady, let roi = displayedROI {
                                             ROIOverlayShape(
                                                 roi: roi,
                                                 crop: crop,
@@ -416,44 +631,51 @@ struct SingleViewerPane: View {
                                     .clipped()
                                     .contentShape(Rectangle())
                                     .onContinuousHover { phase in
+                                        guard frameReady else {
+                                            state.hover.update(nil)
+                                            return
+                                        }
                                         switch phase {
                                         case .active(let loc):
-                                            let nx = min(max(loc.x / max(displaySize.width, 1), 0), 0.9999)
-                                            let ny = min(max(loc.y / max(displaySize.height, 1), 0), 0.9999)
-                                            let px = min(sample.width - 1, crop.x0 + Int(nx * Double(crop.w)))
-                                            let py = min(sample.height - 1, crop.y0 + Int(ny * Double(crop.h)))
+                                            let relX = min(
+                                                max(Int(floor(loc.x / max(displaySize.width, 1) * Double(crop.w))), 0),
+                                                max(crop.w - 1, 0)
+                                            )
+                                            let relY = min(
+                                                max(Int(floor(loc.y / max(displaySize.height, 1) * Double(crop.h))), 0),
+                                                max(crop.h - 1, 0)
+                                            )
+                                            let px = min(sample.width - 1, crop.x0 + relX)
+                                            let py = min(sample.height - 1, crop.y0 + relY)
                                             let val = sample.luminescence[py * sample.width + px]
-                                            state.hoverCoord = (px, py, val)
+                                            state.hover.update(HoverReadout(x: px, y: py, raw: val))
                                         case .ended:
-                                            state.hoverCoord = nil
+                                            state.hover.update(nil)
                                         }
                                     }
-                                    .gesture(
-                                        DragGesture(minimumDistance: 2)
-                                            .onChanged { value in
-                                                guard state.activeTool != .none else { return }
-                                                let sx = min(
-                                                    max(value.startLocation.x / max(displaySize.width, 1), 0), 1)
-                                                let sy = min(
-                                                    max(value.startLocation.y / max(displaySize.height, 1), 0), 1)
-                                                let cx = min(max(value.location.x / max(displaySize.width, 1), 0), 1)
-                                                let cy = min(max(value.location.y / max(displaySize.height, 1), 0), 1)
-                                                // Convert directly into original full-image pixel coordinates
-                                                let px0 = Double(crop.x0) + min(sx, cx) * Double(crop.w)
-                                                let py0 = Double(crop.y0) + min(sy, cy) * Double(crop.h)
-                                                let pw = abs(cx - sx) * Double(crop.w)
-                                                let ph = abs(cy - sy) * Double(crop.h)
-                                                state.setActiveROI(
-                                                    ROIRegion(
-                                                        shape: state.activeTool,
-                                                        pixelRect: CGRect(x: px0, y: py0, width: pw, height: ph)
-                                                    ))
-                                            }
+
+                                if state.activeTool != .none && frameReady {
+                                    baseImage.gesture(
+                                        roiGesture(sample: sample, crop: crop, displaySize: displaySize)
                                     )
+                                } else {
+                                    baseImage
+                                }
                             }
                             .frame(minWidth: viewport.width, minHeight: viewport.height)
                         }
                         .padding(inset)
+                        .gesture(
+                            MagnifyGesture()
+                                .onChanged { value in
+                                    if pinchBaseZoom == nil { pinchBaseZoom = state.zoomScale }
+                                    let base = pinchBaseZoom ?? 1
+                                    state.zoomScale = min(max(base * value.magnification, 0.5), 4.0)
+                                }
+                                .onEnded { _ in
+                                    pinchBaseZoom = nil
+                                }
+                        )
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -461,6 +683,100 @@ struct SingleViewerPane: View {
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             PreviewScale(state: state)
         }
+        .onChange(of: state.activeSampleID) { _, _ in
+            roiDragDraft = nil
+            draggingExistingROI = nil
+            dragStarted = false
+        }
+        .onChange(of: state.activeTool) { _, _ in
+            roiDragDraft = nil
+            draggingExistingROI = nil
+            dragStarted = false
+        }
+    }
+
+    private func roiGesture(
+        sample: BLT2Sample,
+        crop: (x0: Int, y0: Int, w: Int, h: Int),
+        displaySize: CGSize
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { value in
+                if !dragStarted {
+                    dragStarted = true
+                    if let existing = state.activeROI,
+                       pointHitsROI(value.startLocation, roi: existing, crop: crop, containerSize: displaySize) {
+                        draggingExistingROI = existing
+                    } else {
+                        draggingExistingROI = nil
+                    }
+                }
+                if let existing = draggingExistingROI {
+                    let dx = Int((value.translation.width * CGFloat(crop.w) / max(displaySize.width, 1)).rounded())
+                    let dy = Int((value.translation.height * CGFloat(crop.h) / max(displaySize.height, 1)).rounded())
+                    roiDragDraft = AppState.translateROI(
+                        existing, dx: dx, dy: dy, width: sample.width, height: sample.height)
+                } else {
+                    let dist = hypot(value.translation.width, value.translation.height)
+                    guard dist >= 4 else { return }
+                    let sx = min(max(value.startLocation.x / max(displaySize.width, 1), 0), 1)
+                    let sy = min(max(value.startLocation.y / max(displaySize.height, 1), 0), 1)
+                    let cx = min(max(value.location.x / max(displaySize.width, 1), 0), 1)
+                    let cy = min(max(value.location.y / max(displaySize.height, 1), 0), 1)
+                    let px0 = Double(crop.x0) + min(sx, cx) * Double(crop.w)
+                    let py0 = Double(crop.y0) + min(sy, cy) * Double(crop.h)
+                    let pw = abs(cx - sx) * Double(crop.w)
+                    let ph = abs(cy - sy) * Double(crop.h)
+                    roiDragDraft = ROIRegion(
+                        shape: state.activeTool,
+                        pixelRect: CGRect(x: px0, y: py0, width: pw, height: ph)
+                    )
+                }
+            }
+            .onEnded { value in
+                defer {
+                    roiDragDraft = nil
+                    draggingExistingROI = nil
+                    dragStarted = false
+                }
+                guard let draft = roiDragDraft else { return }
+                if draggingExistingROI != nil {
+                    state.setActiveROI(draft)
+                } else {
+                    let dist = hypot(value.translation.width, value.translation.height)
+                    guard dist >= 4,
+                          ImageRenderer.computeROIStats(
+                              sample: sample, roi: draft, settings: state.currentImageSettings) != nil
+                    else { return }
+                    state.setActiveROI(draft)
+                }
+            }
+    }
+
+    private func pointHitsROI(
+        _ point: CGPoint,
+        roi: ROIRegion,
+        crop: (x0: Int, y0: Int, w: Int, h: Int),
+        containerSize: CGSize
+    ) -> Bool {
+        let sx = containerSize.width / max(CGFloat(crop.w), 1)
+        let sy = containerSize.height / max(CGFloat(crop.h), 1)
+        let rect = roi.pixelRect.standardized
+        let viewRect = CGRect(
+            x: (rect.minX - CGFloat(crop.x0)) * sx,
+            y: (rect.minY - CGFloat(crop.y0)) * sy,
+            width: rect.width * sx,
+            height: rect.height * sy
+        )
+        guard viewRect.width >= 4, viewRect.height >= 4 else { return false }
+        if roi.shape == .ellipse {
+            let rx = max(viewRect.width * 0.5, 1)
+            let ry = max(viewRect.height * 0.5, 1)
+            let dx = (point.x - viewRect.midX) / rx
+            let dy = (point.y - viewRect.midY) / ry
+            return dx * dx + dy * dy <= 1.0
+        }
+        return viewRect.contains(point)
     }
 
     private func aspectFitSize(imgW: CGFloat, imgH: CGFloat, container: CGSize) -> CGSize {
@@ -496,10 +812,13 @@ struct ROIOverlayShape: View {
 /// The renderer determines tick colors, independently of the system appearance.
 private struct PreviewScale: View {
     @ObservedObject var state: AppState
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         if state.settings.showColorbarInPreview, let image = state.colorbarCGImage {
-            let black = state.settings.colorbarTheme == .black
+            let theme = state.settings.colorbarTheme
+            let black = theme == .black
+            let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
             VStack(spacing: 6) {
                 if state.viewMode == .grid {
                     Text("全组统一标尺").font(.footnote.weight(.semibold))
@@ -512,7 +831,29 @@ private struct PreviewScale: View {
             }
             .frame(width: 100)
             .padding(.vertical, 12)
-            .background(black ? Color.black : Color.white, in: RoundedRectangle(cornerRadius: 20))
+            .background {
+                switch theme {
+                case .black:
+                    shape.fill(Color(white: 0.05))
+                case .white:
+                    shape.fill(Color.white)
+                case .transparent:
+                    // Transparent colorbars render black labels; use a dedicated light checkerboard for legibility.
+                    CheckerboardBackground(forceLight: true)
+                        .clipShape(shape)
+                }
+            }
+            .overlay {
+                if theme == .white && scheme == .dark {
+                    // Gently soften paper-white preview surface in Dark Mode without altering exported #FFFFFF files.
+                    shape.fill(Color.black.opacity(0.08)).allowsHitTesting(false)
+                }
+            }
+            .overlay {
+                if theme == .transparent || (theme == .white && scheme == .dark) {
+                    shape.strokeBorder(.primary.opacity(0.14), lineWidth: 1).allowsHitTesting(false)
+                }
+            }
             .padding(.leading, 8)
         }
     }
@@ -520,6 +861,7 @@ private struct PreviewScale: View {
 
 struct GridViewerPane: View {
     @ObservedObject var state: AppState
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let targets = state.selectedSamples
@@ -530,7 +872,7 @@ struct GridViewerPane: View {
         HStack(spacing: 0) {
             if targets.isEmpty {
                 VStack {
-                    Text("请在左侧勾选至少 1 只小鼠进入多鼠拼图视图")
+                    Text("请在左侧勾选至少 1 个样本进入拼图视图")
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -538,48 +880,104 @@ struct GridViewerPane: View {
                 ScrollView {
                     LazyVGrid(columns: cols, spacing: 12) {
                         ForEach(targets) { sample in
-                            VStack(spacing: 4) {
-                                if state.settings.showSampleTitleInGrid {
-                                    Text(sample.displayName)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(state.settings.colorbarTheme == .black ? .white : .black)
-                                        .lineLimit(1)
+                            GridSampleTile(
+                                sample: sample,
+                                image: state.gridImages[sample.id],
+                                isActive: state.activeSample?.id == sample.id,
+                                showTitle: state.settings.showSampleTitleInGrid,
+                                isCutout: state.displayMode == .cutout,
+                                onSelect: { state.activeSampleID = sample.id },
+                                onOpenSingle: {
+                                    state.activeSampleID = sample.id
+                                    state.viewMode = .single
                                 }
-                                if let img = state.gridImages[sample.id] {
-                                    Image(decorative: img, scale: 1.0)
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fit)
-                                        .background {
-                                            if state.displayMode == .cutout { CheckerboardBackground() }
-                                        }
-                                        .padding(3)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6)
-                                                .strokeBorder(
-                                                    state.activeSample?.id == sample.id
-                                                        ? Color.accentColor : Color.clear, lineWidth: 2)
-                                        )
-                                } else {
-                                    Rectangle()
-                                        .fill(Color.gray.opacity(0.2))
-                                        .aspectRatio(1.2, contentMode: .fit)
-                                }
-                            }
-                            .onTapGesture(count: 2) {
-                                state.activeSampleID = sample.id
-                                state.viewMode = .single
-                            }
-                            .onTapGesture { state.activeSampleID = sample.id }
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(state.settings.colorbarTheme == .black ? Color(white: 0.06) : Color(white: 0.96))
+                .background(Color(white: scheme == .dark ? 0.10 : 0.94))
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
             PreviewScale(state: state)
+        }
+    }
+}
+
+private struct GridSampleTile: View {
+    let sample: BLT2Sample
+    let image: CGImage?
+    let isActive: Bool
+    let showTitle: Bool
+    let isCutout: Bool
+    let onSelect: () -> Void
+    let onOpenSingle: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if showTitle {
+                Text(sample.displayName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            if let img = image {
+                Image(decorative: img, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .background {
+                        if isCutout { CheckerboardBackground() }
+                    }
+                    .padding(3)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(
+                                isActive
+                                    ? Color.accentColor
+                                    : (isHovered ? Color.primary.opacity(0.28) : Color.clear),
+                                lineWidth: 2
+                            )
+                    )
+            } else {
+                Rectangle()
+                    .fill(Color.gray.opacity(0.2))
+                    .aspectRatio(1.2, contentMode: .fit)
+            }
+        }
+        .contentShape(Rectangle())
+        .focusable()
+        .onHover { isHovered = $0 }
+        .onTapGesture(count: 2) { onOpenSingle() }
+        .onTapGesture { onSelect() }
+        .onKeyPress(.return) {
+            onOpenSingle()
+            return .handled
+        }
+        .onKeyPress(.space) {
+            onSelect()
+            return .handled
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(sample.displayName)，峰值 \(sample.lumActualMax.formatted())")
+        .accessibilityHint("点击选中，回车或双击在单图中打开")
+        .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { onSelect() }
+        .accessibilityAction(named: "在单图中打开") { onOpenSingle() }
+    }
+}
+
+private struct HoverReadoutView: View {
+    @ObservedObject var hover: HoverState
+
+    var body: some View {
+        if let h = hover.readout {
+            Text("(\(h.x), \(h.y)) 发光计数 \(h.raw)")
+                .fixedSize()
+                .layoutPriority(1)
         }
     }
 }
@@ -613,49 +1011,17 @@ struct StatusFooterView: View {
                     warning(state.selectedSamples.contains { $0.exposureMs == nil } ? "曝光信息不全" : "曝光时长不一")
                         .help("已选样本的曝光时间不同或信息不全。比较原始计数时请结合曝光时间解读。")
                 }
-                if state.settings.useUnifiedScale && state.isClipped {
+                if state.isClipped {
                     warning("超出上限")
                         .help("有像素超出显示上限，原始计数保持不变。")
                 }
-                if let hover = state.hoverCoord {
-                    Text("(\(hover.x), \(hover.y)) Raw: \(hover.raw)")
-                        .fixedSize()
-                        .layoutPriority(1)
-                }
-            }
-            if state.viewMode == .single, let stats = state.activeROIStats {
-                HStack(spacing: 8) {
-                    let totals = String(format: "总计 %.0f · 超阈值和 %.0f", stats.totalCounts, stats.netTotalAboveMin)
-                    let detail = String(format: "均值 %.1f · 峰值 %d · %d px", stats.mean, stats.maxVal, stats.pixelCount)
-                    ViewThatFits(in: .horizontal) {
-                        Text(totals + " · " + detail).fixedSize()
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(totals)
-                            Text(detail)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                    Menu("复制当前") {
-                        Button("复制当前样本 ROI") { state.copyROICSVToClipboard() }
-                        Button("复制勾选样本 ROI（\(state.selectedSampleIDs.count)）") {
-                            state.copyROICSVToClipboard(selected: true)
-                        }
-                        .disabled(state.selectedSampleIDs.isEmpty)
-                    } primaryAction: {
-                        state.copyROICSVToClipboard()
-                    }
-                    .controlSize(.small)
-                    .fixedSize()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .workspaceSurface()
+                HoverReadoutView(hover: state.hover)
             }
             if let banner = state.statusBanner {
                 Text(banner)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
                     .help(banner)
             }
         }
@@ -668,7 +1034,17 @@ struct StatusFooterView: View {
 struct InspectorView: View {
     @ObservedObject var state: AppState
 
-    @State private var tab = 0
+    private var effectiveMode: DisplayMode {
+        state.viewMode == .grid ? state.displayMode : state.currentImageSettings.displayMode
+    }
+
+    private var luminescenceDisabled: Bool {
+        effectiveMode == .brightfield
+    }
+
+    private var brightfieldDisabled: Bool {
+        !effectiveMode.requiresBrightfield
+    }
 
     /// Safe non-crashing Min binding enforcing 0 <= scaleMin < scaleMax <= 65535
     private var safeMinBinding: Binding<Double> {
@@ -706,39 +1082,178 @@ struct InspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("检查器", selection: $tab) {
-                Text("标尺与配色").tag(0)
-                Text("裁切与导出").tag(1)
+            Picker("检查器", selection: $state.inspectorTab) {
+                ForEach(InspectorTab.allCases) { item in
+                    Text(item.rawValue).tag(item)
+                }
             }
+            .disabled(state.isCropping)
             .labelsHidden()
             .pickerStyle(.segmented)
             .controlSize(.large)
+            .padding(.horizontal, 12)
             .frame(minHeight: 56)
+
             ScrollView {
                 VStack(spacing: 16) {
-                    if tab == 0 {
+                    switch state.inspectorTab {
+                    case .scale:
                         rangeCard
                         paletteCard
                         overlayCard
-                    } else {
-                        cropCard
-                        scaleStyleCard
-                        exportCard
+                    case .roi:
+                        roiToolCard
+                        roiStatsCard
+                    case .export:
+                        if let sample = state.activeSample {
+                            CropCard(state: state, sample: sample)
+                        }
+                        if !state.isCropping {
+                            scaleStyleCard
+                            exportCard
+                        }
                     }
                 }
                 .font(.callout)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
             }
-            .id(tab)
+            .id(state.inspectorTab)
         }
         .background(.background)
+        .onChange(of: state.isCropping, initial: true) { _, cropping in
+            if cropping { state.inspectorTab = .export }
+        }
+    }
+
+    private var roiToolCard: some View {
+        WorkspaceCard("ROI 定量选区") {
+            if state.viewMode != .single {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("请在单图视图下绘制或移动 ROI 选区。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    CapsuleAction("切换到单图视图") {
+                        state.viewMode = .single
+                    }
+                }
+            } else {
+                HStack {
+                    Text("框选工具")
+                    Spacer()
+                    Picker("框选工具", selection: $state.activeTool) {
+                        Text("关闭").tag(ROIShape.none)
+                        Text("椭圆").tag(ROIShape.ellipse)
+                        Text("矩形").tag(ROIShape.rectangle)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+                Text(
+                    state.activeTool == .none
+                        ? "选择「椭圆」或「矩形」后在左侧图像上拖动框选；选回「关闭」可避免看图时误触。"
+                        : "在图像空白处拖动绘制新选区；拖动已有选区内部可按原图整像素平移（保持面积不变）。"
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Divider()
+
+            SwitchRow(
+                "所有样本套用同一选区",
+                isOn: Binding(
+                    get: { state.shareROIAcrossSamples },
+                    set: { state.setShareROIAcrossSamples($0) }
+                )
+            )
+            .help("开启后所有样本共用原图坐标中的同一个 ROI；再次开启时保留已有共用选区，不自动覆盖。")
+
+            if state.shareROIAcrossSamples && state.canReplaceSharedROI {
+                CapsuleAction("用当前样本的选区替换共用 ROI", systemImage: "arrow.triangle.2.circlepath") {
+                    state.replaceSharedROIWithActive()
+                }
+            }
+
+            CapsuleAction("清除当前选区", systemImage: "trash") {
+                state.setActiveROI(nil)
+            }
+            .disabled(state.activeROI == nil)
+        }
+    }
+
+    private var roiStatsCard: some View {
+        WorkspaceCard("发光定量读数") {
+            if let stats = state.activeROIStats {
+                if state.currentImageSettings.displayMode == .brightfield {
+                    Text("读数始终来自原始 16 位发光通道，不受当前明场预览或裁切影响。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let notes = state.activeROIVisibilityNotes
+                if !notes.isEmpty {
+                    Label(notes.joined(separator: "；"), systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(spacing: 6) {
+                    roiMetricRow("总计数", stats.totalCounts.formatted(.number.precision(.fractionLength(0))))
+                    roiMetricRow("超阈值和", stats.netTotalAboveMin.formatted(.number.precision(.fractionLength(0))))
+                    roiMetricRow("均值", stats.mean.formatted(.number.precision(.fractionLength(1))))
+                    roiMetricRow("峰值", stats.maxVal.formatted())
+                    roiMetricRow("总体标准差", stats.stdDev.formatted(.number.precision(.fractionLength(2))))
+                    roiMetricRow("采样像素数", "\(stats.pixelCount.formatted()) px")
+                }
+                Divider()
+                HStack(spacing: 8) {
+                    CapsuleAction("复制当前", systemImage: "doc.on.doc", primary: true) {
+                        state.copyROICSVToClipboard()
+                    }
+                    .help("复制当前样本的 ROI 统计表格")
+                    CapsuleAction("复制勾选（\(state.selectedSampleIDs.count)）") {
+                        state.copyROICSVToClipboard(selected: true)
+                    }
+                    .disabled(state.selectedSampleIDs.isEmpty)
+                }
+            } else {
+                Text("尚未在当前样本绘制 ROI 选区。选择上方「椭圆」或「矩形」后在单图上拖动即可实时计算发光定量数据。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func roiMetricRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).monospacedDigit().fontWeight(.medium)
+        }
     }
 
     private var rangeCard: some View {
         WorkspaceCard("发光范围") {
-            SwitchRow("全组统一标尺", isOn: $state.settings.useUnifiedScale)
-                .disabled(state.viewMode == .grid)
+            SwitchRow(
+                "全组统一标尺",
+                isOn: Binding(
+                    get: { state.effectiveUseUnifiedScale },
+                    set: { state.settings.useUnifiedScale = $0 }
+                )
+            )
+            .disabled(state.viewMode == .grid)
+
+            if state.viewMode == .grid {
+                Text("拼图视图自动使用全组统一标尺，切回单图将恢复原设置。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             SwitchRow("对数标尺 (Log₁₀)", isOn: $state.settings.useLogScale)
                 .onChange(of: state.settings.useLogScale) { _, log in
                     if log { state.settings.scaleMin = max(1, state.settings.scaleMin) }
@@ -749,7 +1264,12 @@ struct InspectorView: View {
                 limitRow("下限", value: safeMinBinding, range: 0...65534, step: 10)
                 limitRow("上限", value: safeMaxBinding, range: 1...65535, step: 50)
             }
-            .disabled(!state.settings.useUnifiedScale)
+            .disabled(!state.effectiveUseUnifiedScale)
+
+            CapsuleAction("自动（组原生范围）") {
+                state.applyAutoGroupRange()
+            }
+            .help("按当前勾选样本的最小下限与最大上限设置全组统一标尺")
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 CapsuleAction("700 – 组峰值") {
@@ -760,31 +1280,47 @@ struct InspectorView: View {
                 CapsuleAction("700 – 25,000") { state.applyPreset(minVal: 700, maxVal: 25000) }
             }
             .monospacedDigit()
-            if !state.settings.useUnifiedScale, let sample = state.activeSample {
-                let range = state.settings.effectiveRange(for: sample)
-                Text("当前样本范围  \(Int(range.0)) – \(Int(range.1))")
+
+            if !state.effectiveUseUnifiedScale, let sample = state.activeSample {
+                let range = state.currentImageSettings.effectiveRange(for: sample)
+                Text("当前样本范围  \(Int(range.0).formatted()) – \(Int(range.1).formatted())")
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
         }
+        .disabled(luminescenceDisabled)
     }
 
     private func limitRow(_ name: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
-        HStack(spacing: 10) {
+        let span = max(range.upperBound - range.lowerBound, 1)
+        // Quadratic slider mapping gives fine control over low luminescence counts (0–5,000) while preserving exact integer text entry.
+        let quadraticBinding = Binding<Double>(
+            get: {
+                let norm = min(max((value.wrappedValue - range.lowerBound) / span, 0), 1)
+                return sqrt(norm)
+            },
+            set: { pos in
+                let clampedPos = min(max(pos, 0), 1)
+                let raw = range.lowerBound + clampedPos * clampedPos * span
+                let snapped: Double
+                if raw < 1000 {
+                    snapped = raw.rounded()
+                } else {
+                    let steps = ((raw - range.lowerBound) / step).rounded()
+                    snapped = range.lowerBound + steps * step
+                }
+                value.wrappedValue = min(range.upperBound, max(range.lowerBound, snapped))
+            }
+        )
+        return HStack(spacing: 10) {
             Text(name)
             TextField(name, value: value, format: .number)
                 .textFieldStyle(.roundedBorder)
                 .monospacedDigit()
                 .frame(width: 76)
-            // Snap only slider edits. A native tick at each of 6,554 stops obscures the track.
-            Slider(value: Binding(
-                get: { value.wrappedValue },
-                set: { raw in
-                    let steps = ((raw - range.lowerBound) / step).rounded()
-                    value.wrappedValue = min(range.upperBound, range.lowerBound + steps * step)
-                }
-            ), in: range)
-            .accessibilityLabel(name)
+            Slider(value: quadraticBinding, in: 0...1)
+                .accessibilityLabel(name)
+                .accessibilityValue("\(Int(value.wrappedValue.rounded()))")
         }
     }
 
@@ -792,83 +1328,90 @@ struct InspectorView: View {
         WorkspaceCard("伪彩") {
             VStack(spacing: 2) {
                 ForEach(FluorescenceColormap.allCases) { map in
-                    let selected = state.settings.colormap == map
-                    Button {
-                        state.settings.colormap = map
-                    } label: {
-                        HStack(spacing: 10) {
-                            Capsule()
-                                .fill(map.swiftUIGradient)
-                                .frame(width: 78, height: 12)
-                                .overlay(Capsule().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5))
-                            Text(map.rawValue).lineLimit(1)
-                            Spacer(minLength: 0)
-                            if selected {
-                                Image(systemName: "checkmark")
-                                    .font(.callout.bold())
-                                    .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(minHeight: 28)
-                        .background(Color.accentColor.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 9))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    PaletteOptionRow(
+                        map: map,
+                        selected: state.settings.colormap == map,
+                        action: { state.settings.colormap = map }
+                    )
                 }
             }
             .padding(.horizontal, -6)
         }
+        .disabled(luminescenceDisabled)
     }
 
     private var overlayCard: some View {
-        WorkspaceCard("叠加与明场") {
+        let transparentActive = effectiveMode == .cutout || state.settings.transparentBelowMin
+        let isDefaultBrightfield = state.settings.bfAutoLevel
+            && abs(state.settings.bfBrightness) < 0.001
+            && abs(state.settings.bfContrast - 1.0) < 0.001
+        return WorkspaceCard("叠加与明场") {
             SwitchRow("隐藏不高于下限的信号", isOn: Binding(
-                get: { state.settings.displayMode == .cutout || state.settings.transparentBelowMin },
+                get: { effectiveMode == .cutout || state.settings.transparentBelowMin },
                 set: { state.settings.transparentBelowMin = $0 }
             ))
-            .disabled(state.settings.displayMode == .cutout)
+            .disabled(luminescenceDisabled || effectiveMode == .cutout)
 
-            adjustment("不透明度", value: $state.settings.lumOpacity, range: 0.1...1, percentage: true)
-            adjustment("边缘柔化", value: $state.settings.softEdgeFeather, range: 0...0.25, percentage: true)
+            adjustment(
+                "不透明度",
+                value: $state.settings.lumOpacity,
+                range: 0.1...1,
+                readout: state.settings.lumOpacity.formatted(.percent.precision(.fractionLength(0)))
+            )
+            .disabled(luminescenceDisabled)
+
+            adjustment(
+                "边缘柔化",
+                value: $state.settings.softEdgeFeather,
+                range: 0...0.25,
+                readout: state.settings.softEdgeFeather.formatted(.percent.precision(.fractionLength(0)))
+            )
+            .disabled(luminescenceDisabled || !transparentActive)
+
             Divider()
+
+            HStack {
+                Text("明场调整").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Button("重置明场") {
+                    state.resetBrightfield()
+                }
+                .buttonStyle(.link)
+                .font(.footnote)
+                .disabled(brightfieldDisabled || isDefaultBrightfield)
+            }
+
             SwitchRow("明场自动窗口", isOn: $state.settings.bfAutoLevel)
-            adjustment("明场亮度", value: $state.settings.bfBrightness, range: -0.4...0.4)
-            adjustment("明场对比", value: $state.settings.bfContrast, range: 0.5...2.5)
+                .disabled(brightfieldDisabled)
+
+            adjustment(
+                "明场亮度",
+                value: $state.settings.bfBrightness,
+                range: -0.4...0.4,
+                readout: String(format: "%+.2f", state.settings.bfBrightness)
+            )
+            .disabled(brightfieldDisabled)
+
+            adjustment(
+                "明场对比",
+                value: $state.settings.bfContrast,
+                range: 0.5...2.5,
+                readout: String(format: "%.2f×", state.settings.bfContrast)
+            )
+            .disabled(brightfieldDisabled)
         }
     }
 
     private func adjustment(
-        _ name: String, value: Binding<Double>, range: ClosedRange<Double>, percentage: Bool = false
+        _ name: String, value: Binding<Double>, range: ClosedRange<Double>, readout: String
     ) -> some View {
         HStack {
             Text(name).frame(width: 56, alignment: .leading)
             Slider(value: value, in: range).accessibilityLabel(name)
-            if percentage {
-                Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
-                    .monospacedDigit()
-                    .frame(width: 40, alignment: .trailing)
-            }
-        }
-    }
-
-    private var cropCard: some View {
-        WorkspaceCard("裁切") {
-            HStack {
-                CapsuleAction("居中裁黑边") { state.applyCenterCropPreset() }
-                CapsuleAction("重置裁切") { state.resetCrop() }
-            }
-            HStack {
-                Text("左 / 右")
-                Slider(value: $state.settings.cropLeft, in: 0...0.40).accessibilityLabel("左侧裁切")
-                Slider(value: $state.settings.cropRight, in: 0...0.40).accessibilityLabel("右侧裁切")
-            }
-            HStack {
-                Text("上 / 下")
-                Slider(value: $state.settings.cropTop, in: 0...0.40).accessibilityLabel("上方裁切")
-                Slider(value: $state.settings.cropBottom, in: 0...0.40).accessibilityLabel("下方裁切")
-            }
+            Text(readout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 44, alignment: .trailing)
         }
     }
 
@@ -892,36 +1435,123 @@ struct InspectorView: View {
     }
 
     private var exportCard: some View {
-        WorkspaceCard("导出 · 300 DPI") {
-            VStack(spacing: 8) {
-                HStack {
-                    CapsuleAction("导出当前图") { state.exportCurrentImage(includeColorbar: false) }
-                    CapsuleAction("当前图＋标尺") { state.exportCurrentImage(includeColorbar: true) }
-                        .disabled(state.currentImageSettings.displayMode == .brightfield)
+        let fmt = state.exportImageFormat.rawValue
+        let hasBF = state.activeSample?.brightfield != nil
+        return WorkspaceCard("导出 · 300 DPI") {
+            HStack {
+                Text("导出格式")
+                Spacer()
+                Picker("导出格式", selection: $state.exportImageFormat) {
+                    ForEach(ExportImageFormat.allCases) { format in
+                        Text(format.rawValue).tag(format)
+                    }
                 }
-                .help("当前样本：\(state.activeSample?.displayName ?? "—") · \(state.currentImageSettings.displayMode.rawValue)")
-                HStack {
-                    CapsuleAction("独立标尺 PNG") { state.exportStandaloneColorbar() }
-                        .disabled(state.displayMode == .brightfield)
-                    CapsuleAction("16-bit 原始 TIFF") { state.exportCurrentRaw16TIFF() }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+            .help("应用于组合图、明场图、发光图、透明层、标尺与拼图（TIFF 为无损 LZW，保留透明通道与 300 DPI）")
+
+            CapsuleAction(
+                hasBF ? "导出组合图（三合一 \(fmt)）" : "导出组合图（发光 + 标尺 \(fmt)）",
+                systemImage: "square.stack.3d.up",
+                primary: true
+            ) {
+                state.exportCompositeWithScale()
+            }
+            .controlSize(.large)
+            .disabled(state.activeSample == nil)
+            .help(
+                hasBF
+                    ? "将当前样本的明场 + 发光 + 标尺合成一张 300 DPI \(fmt) 导出 (⌘E)"
+                    : "当前样本无明场，将发光图与标尺合成一张 300 DPI \(fmt) 导出 (⌘E)"
+            )
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("分图分别导出（\(fmt)）")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    CapsuleAction("明场图") { state.exportSampleLayer(.brightfield) }
+                        .disabled(!hasBF)
+                        .help("单独导出当前样本的明场原图（300 DPI \(fmt)）")
+                    CapsuleAction("发光图") { state.exportSampleLayer(.luminescence) }
+                        .help("单独导出当前样本的发光图（300 DPI \(fmt)）")
+                }
+                HStack(spacing: 8) {
+                    CapsuleAction("透明发光层") { state.exportSampleLayer(.cutout) }
+                        .help("单独导出透明底发光层，保留透明通道（300 DPI \(fmt)）")
+                    CapsuleAction("独立标尺") { state.exportStandaloneColorbar() }
+                        .help("单独导出高清标尺条（300 DPI \(fmt)）")
                 }
             }
             .disabled(state.activeSample == nil)
-            CapsuleAction("导出拼图 PNG（\(state.selectedSamples.count) 个样本）") {
-                state.exportFigureGridNow()
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("多样本与原始数据")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    CapsuleAction("导出拼图（\(state.selectedSamples.count)）") {
+                        state.exportFigureGridNow()
+                    }
+                    .disabled(state.selectedSamples.isEmpty || !state.effectiveUseUnifiedScale ||
+                        (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
+                    .help("导出已选样本的统一标尺拼图（300 DPI \(fmt)）")
+
+                    CapsuleAction("16 位原始 TIFF") { state.exportCurrentRaw16TIFF() }
+                        .disabled(state.activeSample == nil)
+                        .help("导出未经裁切与着色的无损 16 位单通道原始发光 TIFF")
+                }
+                if state.displayMode.requiresBrightfield && !state.selectedSampleIDs.isEmpty && !state.selectionHasBrightfield {
+                    Text("勾选的样本中有缺少明场的图像，请切换到发光图或透明层再导出拼图。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                CapsuleAction("批量导出已选样本…", systemImage: "square.and.arrow.up") {
+                    state.showBatchOptions()
+                }
+                .disabled(state.selectedSamples.isEmpty)
             }
-            .disabled(state.selectedSamples.isEmpty || !state.settings.useUnifiedScale ||
-                (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
-            if state.displayMode.requiresBrightfield && !state.selectedSampleIDs.isEmpty && !state.selectionHasBrightfield {
-                Text("勾选的样本中有缺少明场的图像，请切换到发光图或透明层再导出拼图。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            CapsuleAction("批量导出已选样本…", systemImage: "square.and.arrow.up", primary: true) {
-                state.showBatchOptions()
-            }
-            .controlSize(.large)
-            .disabled(state.selectedSamples.isEmpty)
         }
+    }
+}
+
+private struct PaletteOptionRow: View {
+    let map: FluorescenceColormap
+    let selected: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Capsule()
+                    .fill(map.swiftUIGradient)
+                    .frame(width: 78, height: 12)
+                    .overlay(Capsule().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5))
+                Text(map.rawValue).lineLimit(1)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.callout.bold())
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: 28)
+            .background(
+                selected
+                    ? Color.accentColor.opacity(0.12)
+                    : (isHovered ? Color.primary.opacity(0.06) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 9)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -942,7 +1572,6 @@ private struct SwitchRow: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .tint(.green)
         }
     }
 }
@@ -952,6 +1581,7 @@ struct BatchExportSheet: View {
 
     var body: some View {
         let count = state.selectedSamples.count
+        let ext = state.batchOptions.imageFormat.fileExtension
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("批量导出").font(.title2.bold())
@@ -959,8 +1589,21 @@ struct BatchExportSheet: View {
                 Text("已选 \(count) 个样本").foregroundStyle(.secondary)
             }
 
+            HStack {
+                Text("渲染图格式（300 DPI）").font(.callout.weight(.medium))
+                Spacer()
+                Picker("渲染图格式", selection: $state.batchOptions.imageFormat) {
+                    ForEach(ExportImageFormat.allCases) { format in
+                        Text(format.rawValue).tag(format)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+
             SwitchRow(
-                "全组统一标尺导出（\(Int(state.settings.scaleMin))–\(Int(state.settings.scaleMax))）",
+                "全组统一标尺导出（\(Int(state.settings.scaleMin).formatted())–\(Int(state.settings.scaleMax).formatted())）",
                 isOn: Binding(get: { state.batchOptions.forceUnifiedScale }, set: { state.configureBatch(unified: $0) })
             )
             .font(.callout.weight(.medium))
@@ -970,22 +1613,43 @@ struct BatchExportSheet: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             if !state.selectionHasBrightfield {
-                Label("所选样本缺少明场，无法批量导出叠图。可单独导出发光拼图。", systemImage: "info.circle")
+                Label("所选样本中有缺少明场的图像，已禁用明场叠图和明场图，可导出组合图（发光 + 标尺）、发光图、透明层和发光拼图。", systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)
             }
 
             WorkspaceCard("导出内容") {
-                Toggle("每只小鼠明场叠加图 (*_overlay.png)", isOn: $state.batchOptions.exportOverlay)
+                Toggle(
+                    state.selectionHasBrightfield
+                        ? "组合图：明场 + 发光 + 标尺 (*_with_scale.\(ext))"
+                        : "组合图：发光 + 标尺 (*_with_scale.\(ext))",
+                    isOn: $state.batchOptions.exportOverlayWithScale
+                )
+                Toggle("明场叠加图（不含标尺）(*_overlay.\(ext))", isOn: $state.batchOptions.exportOverlay)
                     .disabled(!state.selectionHasBrightfield)
-                Toggle("每只小鼠带独立标尺叠图 (*_with_scale.png)", isOn: $state.batchOptions.exportOverlayWithScale)
+                Divider()
+                Toggle("单独明场图 (*_brightfield.\(ext))", isOn: $state.batchOptions.exportBrightfield)
                     .disabled(!state.selectionHasBrightfield)
-                Toggle("透明发光层 (*_cutout.png)", isOn: $state.batchOptions.exportCutout)
-                Toggle("统一标尺明场叠加拼图 (00_Figure_Grid.png)", isOn: $state.batchOptions.exportGrid)
-                    .disabled(!state.batchOptions.forceUnifiedScale || !state.selectionHasBrightfield)
-                Toggle("独立 300 DPI 高清标尺条 (00_Colorbar.png)", isOn: $state.batchOptions.exportColorbar)
+                Toggle("单独发光图 (*_luminescence.\(ext))", isOn: $state.batchOptions.exportLuminescence)
+                Toggle("单独透明发光层 (*_cutout.\(ext))", isOn: $state.batchOptions.exportCutout)
+                Toggle("独立 300 DPI 高清标尺条 (00_Colorbar.\(ext))", isOn: $state.batchOptions.exportColorbar)
                     .disabled(!state.batchOptions.forceUnifiedScale)
+                Divider()
+                Toggle("统一标尺多样本拼图 (00_Figure_Grid.\(ext))", isOn: $state.batchOptions.exportGrid)
+                    .disabled(!state.batchOptions.forceUnifiedScale)
+                if state.batchOptions.exportGrid && state.batchOptions.forceUnifiedScale {
+                    Picker("拼图模式", selection: $state.batchOptions.gridDisplayMode) {
+                        Text("叠图").tag(DisplayMode.overlay)
+                            .disabled(!state.selectionHasBrightfield)
+                        Text("发光").tag(DisplayMode.luminescence)
+                        Text("透明层").tag(DisplayMode.cutout)
+                        Text("明场").tag(DisplayMode.brightfield)
+                            .disabled(!state.selectionHasBrightfield)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.leading, 20)
+                }
                 Toggle("标尺与 ROI 定量元数据表 (00_Scale_Metadata.csv)", isOn: $state.batchOptions.exportMetadataCSV)
-                Toggle("16-bit 发光 TIFF 和 BLT2 原始明场 TIFF (*_raw16.tif)", isOn: $state.batchOptions.exportRaw16TIFF)
+                Toggle("16 位原始发光 TIFF 和 BLT2 明场 TIFF (*_raw16.tif)", isOn: $state.batchOptions.exportRaw16TIFF)
             }
 
             HStack {
@@ -997,24 +1661,31 @@ struct BatchExportSheet: View {
                 Button("选择目录并开始导出…") {
                     state.runBatchExport()
                 }
+                .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(count == 0 || !state.batchOptions.hasOutput)
+                .disabled(
+                    count == 0
+                        || !state.batchOptions.hasOutput
+                        || (state.batchOptions.requiresBrightfield && !state.selectionHasBrightfield)
+                )
             }
             .buttonBorderShape(.capsule)
             .controlSize(.large)
         }
         .padding(24)
-        .frame(width: 470)
+        .frame(width: 500)
         .background(.background)
     }
 }
 
 struct CheckerboardBackground: View {
+    var forceLight: Bool = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let light = Color(white: scheme == .dark ? 0.30 : 0.92)
-        let dark = Color(white: scheme == .dark ? 0.22 : 0.80)
+        let darkAppearance = !forceLight && scheme == .dark
+        let light = Color(white: darkAppearance ? 0.30 : 0.94)
+        let dark = Color(white: darkAppearance ? 0.22 : 0.84)
         Canvas { ctx, size in
             let sq: CGFloat = 12
             let cols = Int(ceil(size.width / sq))

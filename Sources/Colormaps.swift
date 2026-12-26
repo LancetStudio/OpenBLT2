@@ -139,16 +139,22 @@ enum FluorescenceColormap: String, CaseIterable, Identifiable, Sendable {
         return (UInt8(last.r), UInt8(last.g), UInt8(last.b))
     }
 
+    private static let cachedLUTs: [FluorescenceColormap: [UInt8]] = Dictionary(
+        uniqueKeysWithValues: FluorescenceColormap.allCases.map { map in
+            var table = [UInt8](repeating: 0, count: 256 * 3)
+            for i in 0..<256 {
+                let (r, g, b) = map.rgb(at: Double(i) / 255.0)
+                table[i * 3] = r
+                table[i * 3 + 1] = g
+                table[i * 3 + 2] = b
+            }
+            return (map, table)
+        }
+    )
+
     /// 256-entry flattened RGB lookup table [r0, g0, b0, r1, g1, b1, ...]
     var lut256: [UInt8] {
-        var table = [UInt8](repeating: 0, count: 256 * 3)
-        for i in 0..<256 {
-            let (r, g, b) = rgb(at: Double(i) / 255.0)
-            table[i * 3] = r
-            table[i * 3 + 1] = g
-            table[i * 3 + 2] = b
-        }
-        return table
+        Self.cachedLUTs[self] ?? []
     }
 
     var swiftUIGradient: LinearGradient {

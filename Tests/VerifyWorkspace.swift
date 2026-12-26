@@ -3,8 +3,46 @@ import SwiftUI
 
 @main
 struct VerifyWorkspace {
+    static func verifyCropGeometry() {
+        // The image fills only part of the canvas and is drawn at half size.
+        let image = CGRect(x: 35, y: 82, width: 400, height: 300)
+        let initial = ImageCrop(left: 0.1, right: 0.2, top: 0.1, bottom: 0.2)
+        let start = CropSelection(width: 800, height: 600, crop: initial)
+        let box = start.rect(in: image)
+        precondition(box == CGRect(x: 75, y: 112, width: 280, height: 210))
+        precondition(CropDrag(start, image: image, point: .zero) == nil)
+        for x in [box.minX, box.midX, box.maxX] {
+            for y in [box.minY, box.midY, box.maxY] {
+                let drag = CropDrag(start, image: image, point: CGPoint(x: x, y: y))!
+                let move = x == box.midX && y == box.midY
+                let crop = drag.translated(by: CGSize(width: 13, height: -9))
+                let result = CropSelection(width: 800, height: 600, crop: crop)
+                precondition(result[.left] == (move || x == box.minX ? 106 : 80))
+                precondition(result[.right] == (move || x == box.maxX ? 134 : 160))
+                precondition(result[.top] == (move || y == box.minY ? 42 : 60))
+                precondition(result[.bottom] == (move || y == box.maxY ? 138 : 120))
+                precondition(drag.translated(by: .zero) == initial)
+            }
+        }
+        let move = CropDrag(start, image: image, point: CGPoint(x: box.midX, y: box.midY))!
+        let moved = move.translated(by: CGSize(width: 900, height: -900))
+        precondition(moved.pixelRect(width: 800, height: 600) == (240, 0, 560, 420))
+        let left = start.changing(.left, to: .max)
+        precondition(left.pixelRect(width: 800, height: 600) == (624, 60, 16, 420))
+        precondition(start.changing(.bottom, to: -10).bottom == 0)
+        precondition(start.changing(.right, to: 97).pixelRect(width: 800, height: 600) == (80, 60, 623, 420))
+        precondition(start.changing(.top, to: 61).pixelRect(width: 800, height: 600) == (80, 61, 560, 419))
+        precondition(ImageCrop.centered.pixelRect(width: 1344, height: 1100) == (188, 66, 968, 968))
+        precondition(left.pixelRect(width: 8, height: 12) == (0, 0, 8, 12))
+        let smaller = CropSelection(width: 80, height: 60, crop: left)
+        let expanded = smaller.changing(.left, to: 1)
+        precondition(expanded.pixelRect(width: 80, height: 60) == (1, 6, 77, 42))
+        print("PASS: eight crop handles, move, limits, pixel inputs and centered preset")
+    }
+
     @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        verifyCropGeometry()
         let files = FileManager.default
         let dir = files.temporaryDirectory.appendingPathComponent("OpenBLT2-\(UUID())", isDirectory: true)
         try files.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -39,6 +77,25 @@ struct VerifyWorkspace {
         let first = state.samples[0].id
         state.setActiveROI(roi)
         precondition(state.activeROIStats?.mean == 1000 && state.displayMode == .luminescence)
+        state.setCrop(.centered)
+        let baseline = state.settings
+        state.activeTool = .ellipse
+        state.zoomScale = 2
+        state.beginCrop()
+        state.setCrop(.full)
+        precondition(state.previewSettings.crop == .full && state.settings == baseline)
+        state.finishCrop(apply: false)
+        precondition(!state.isCropping && state.settings == baseline && state.previewSettings.crop == .centered)
+        state.beginCrop()
+        state.setCrop(ImageCrop(left: 0.5, right: 0.125, top: 0.25, bottom: 0.125))
+        precondition(state.currentImageSettings.crop == .centered && state.previewSettings.crop == .full)
+        state.finishCrop(apply: true)
+        precondition(state.currentImageSettings.cropPixelRect(width: 128, height: 128) == (64, 32, 48, 80))
+        precondition(state.activeROI == roi && state.activeROIStats?.mean == 1000)
+        precondition(state.activeTool == .ellipse && state.zoomScale == 2 && !state.isCropping)
+        state.setCrop(.full)
+        state.activeTool = .none
+        state.zoomScale = 1
         state.showBatchOptions()
         precondition(!state.batchOptions.requiresBrightfield && state.batchOptions.hasOutput)
         state.showBatchExportSheet = false
@@ -88,6 +145,11 @@ struct VerifyWorkspace {
         state.settings.displayMode = .overlay
         state.selectedSampleIDs = [first]
         state.viewMode = .grid
+        state.beginCrop()
+        state.setCrop(.centered)
+        state.finishCrop(apply: true)
+        precondition(state.viewMode == .grid && state.displaySettings.crop == .centered)
+        state.setCrop(.full)
         precondition(state.displayMode == .overlay && state.currentImageSettings.displayMode == .luminescence)
         precondition(ImageRenderer.renderSample(state.activeSample!, settings: state.currentImageSettings) != nil)
         state.selectedSampleIDs = Set(state.samples.map(\.id))
@@ -117,7 +179,82 @@ struct VerifyWorkspace {
         try write(raw, 5000, size: 64)
         try await load([raw])
         precondition(state.activeROI == nil && state.errorMessage?.contains("尺寸") == true)
+
+        // Verify grid mode does not overwrite single-view unified scale preference.
+        state.errorMessage = nil
+        state.viewMode = .single
+        state.settings.useUnifiedScale = false
+        state.viewMode = .grid
+        precondition(state.effectiveUseUnifiedScale == true && state.settings.useUnifiedScale == false)
+        state.applyPreset(minVal: 700, maxVal: 12000)
+        precondition(state.settings.useUnifiedScale == false && state.settings.scaleMax == 12000)
+        state.viewMode = .single
+        precondition(state.effectiveUseUnifiedScale == false && state.settings.useUnifiedScale == false)
+
+        // Verify integer ROI translation preserves exact fractional bounds and sampled pixel count.
+        let sample64 = state.activeSample!
+        let fracROI = ROIRegion(shape: .ellipse, pixelRect: CGRect(x: 10.25, y: 12.75, width: 16.5, height: 14.5))
+        let movedROI = AppState.translateROI(fracROI, dx: 5, dy: -3, width: sample64.width, height: sample64.height)
+        precondition(movedROI.pixelRect.minX == 15.25 && movedROI.pixelRect.minY == 9.75)
+        precondition(movedROI.pixelRect.width == 16.5 && movedROI.pixelRect.height == 14.5)
+        let sBefore = ImageRenderer.computeROIStats(sample: sample64, roi: fracROI, settings: state.currentImageSettings)!
+        let sAfter = ImageRenderer.computeROIStats(sample: sample64, roi: movedROI, settings: state.currentImageSettings)!
+        precondition(sBefore.pixelCount == sAfter.pixelCount)
+
+        // Verify shared ROI is preserved when re-enabling sharing, and explicit replace works.
+        let localROI = ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 2, y: 2, width: 10, height: 10))
+        state.setActiveROI(localROI)
+        state.setShareROIAcrossSamples(true)
+        precondition(state.sharedROI == localROI)
+        let otherShared = ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 20, y: 20, width: 12, height: 12))
+        state.setActiveROI(otherShared)
+        state.setShareROIAcrossSamples(false)
+        precondition(state.activeROI == localROI)
+        state.setShareROIAcrossSamples(true)
+        precondition(state.activeROI == otherShared && state.sharedROI == otherShared)
+        state.replaceSharedROIWithActive()
+        precondition(state.sharedROI == localROI)
+
+        // Verify manual sample reordering, sorting, and undo/redo of sample order.
+        let initialOrder = state.samples.map(\.id)
+        precondition(initialOrder.count == 2)
+        state.moveSamples(fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        precondition(state.samples.map(\.id) == Array(initialOrder.reversed()))
+        precondition(state.selectedSamples.map(\.id) == state.samples.filter { state.selectedSampleIDs.contains($0.id) }.map(\.id))
+        state.undo()
+        precondition(state.samples.map(\.id) == initialOrder)
+        state.redo()
+        precondition(state.samples.map(\.id) == Array(initialOrder.reversed()))
+        state.moveSample(state.samples[0].id, delta: 1)
+        precondition(state.samples.map(\.id) == initialOrder)
+        state.sortSamplesByName()
+        precondition(state.samples.map(\.displayName) == state.samples.map(\.displayName).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        })
+
+        // Verify leaving ROI tab or hiding inspector resets activeTool without losing activeROI.
+        state.openROIMeasurement()
+        precondition(state.inspectorTab == .roi && state.inspectorVisible)
+        state.activeTool = .ellipse
+        let savedROI = state.activeROI
+        precondition(savedROI != nil)
+        state.inspectorTab = .scale
+        precondition(state.activeTool == .none && state.activeROI == savedROI)
+        state.openROIMeasurement()
+        state.activeTool = .rectangle
+        state.inspectorVisible = false
+        precondition(state.activeTool == .none && state.activeROI == savedROI)
+        state.inspectorVisible = true
+
+        // Verify undo/redo for ROI and crop, and that clearAllSamples resets crop.
+        state.setCrop(.centered)
+        precondition(state.settings.crop == .centered && state.canUndo)
+        state.undo()
+        precondition(state.settings.crop == .full && state.canRedo)
+        state.redo()
+        precondition(state.settings.crop == .centered)
         state.clearAllSamples()
-        print("PASS: reload, pairing, ROI invalidation, errors, batch options, copy scopes and visible feedback")
+        precondition(state.settings.crop == .full && !state.canUndo && !state.canRedo)
+        print("PASS: reload, pairing, ROI invalidation, errors, batch options, copy scopes, undo/redo, shared ROI, scale isolation and visible feedback")
     }
 }
