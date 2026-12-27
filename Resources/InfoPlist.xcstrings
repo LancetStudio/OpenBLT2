@@ -1,0 +1,57 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "16-bit Scientific TIFF Image": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "16-bit Scientific TIFF Image"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "16 位科学 TIFF 图像"
+          }
+        }
+      }
+    },
+    "BLT Raw Luminescence Image": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BLT Raw Luminescence Image"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BLT 原始发光图像"
+          }
+        }
+      }
+    },
+    "BLT Raw Luminescence Image (.blt2)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BLT Raw Luminescence Image (.blt2)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BLT 原始发光图像 (.blt2)"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

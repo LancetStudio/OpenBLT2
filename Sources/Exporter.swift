@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -10,15 +11,18 @@ enum ExportError: LocalizedError {
     case writeFailed(URL)
     case inconsistentScaleForGrid
     case missingBrightfield
+    case partialBatchFailure(written: Int, directoryName: String, underlyingDescription: String)
 
     var errorDescription: String? {
         switch self {
-        case .noSamplesSelected: return "未勾选任何样本，无法执行导出。"
-        case .imageRenderFailed(let detail): return "渲染导出图像失败：\(detail)"
-        case .destinationCreationFailed(let u): return "无法创建目标文件：\(u.lastPathComponent)"
-        case .writeFailed(let u): return "写入文件失败：\(u.lastPathComponent)"
-        case .inconsistentScaleForGrid: return "导出多样本拼图或共用标尺时，必须开启「全组统一标尺」。"
-        case .missingBrightfield: return "样本缺少明场，无法导出明场图或叠图。请补充配对图像，或改用发光图或透明层。"
+        case .noSamplesSelected: return L10n.tr("未勾选任何样本，无法执行导出。")
+        case .imageRenderFailed(let detail): return L10n.fmt("渲染导出图像失败：%@", detail)
+        case .destinationCreationFailed(let u): return L10n.fmt("无法创建目标文件：%@", u.lastPathComponent)
+        case .writeFailed(let u): return L10n.fmt("写入文件失败：%@", u.lastPathComponent)
+        case .inconsistentScaleForGrid: return L10n.tr("导出多样本拼图或共用标尺时，必须开启「全组统一标尺」。")
+        case .missingBrightfield: return L10n.tr("样本缺少明场，无法导出明场图或叠图。请补充配对图像，或改用发光图或透明层。")
+        case .partialBatchFailure(let written, let directoryName, let detail):
+            return L10n.fmt("%@\n\n失败前已在「%@」中生成并保留 %lld 个文件。", detail, directoryName, written)
         }
     }
 }
@@ -45,16 +49,11 @@ enum ExportImageFormat: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum Exporter {
-    static func writePNG(_ image: CGImage, to url: URL, dpi: Double = 300.0) throws {
-        guard
-            let dest = CGImageDestinationCreateWithURL(
-                url as CFURL,
-                UTType.png.identifier as CFString,
-                1,
-                nil
-            )
+    private static func encodePNG(_ image: CGImage, dpi: Double = 300.0) throws -> Data {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil)
         else {
-            throw ExportError.destinationCreationFailed(url)
+            throw ExportError.imageRenderFailed(L10n.tr("无法创建 PNG 编码器"))
         }
         let props: [CFString: Any] = [
             kCGImagePropertyDPIWidth: dpi,
@@ -62,21 +61,16 @@ enum Exporter {
         ]
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
-            throw ExportError.writeFailed(url)
+            throw ExportError.imageRenderFailed(L10n.tr("PNG 编码失败"))
         }
+        return data as Data
     }
 
-    /// Lossless 300 DPI sRGB/RGBA TIFF suitable for journal submission (preserves alpha for cutouts/transparent bars).
-    static func writeTIFF(_ image: CGImage, to url: URL, dpi: Double = 300.0) throws {
-        guard
-            let dest = CGImageDestinationCreateWithURL(
-                url as CFURL,
-                UTType.tiff.identifier as CFString,
-                1,
-                nil
-            )
+    private static func encodeTIFF(_ image: CGImage, dpi: Double = 300.0) throws -> Data {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.tiff.identifier as CFString, 1, nil)
         else {
-            throw ExportError.destinationCreationFailed(url)
+            throw ExportError.imageRenderFailed(L10n.tr("无法创建 TIFF 编码器"))
         }
         let tiffProps: [CFString: Any] = [
             kCGImagePropertyTIFFCompression: 5  // Lossless LZW
@@ -88,31 +82,28 @@ enum Exporter {
         ]
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
-            throw ExportError.writeFailed(url)
+            throw ExportError.imageRenderFailed(L10n.tr("TIFF 编码失败"))
         }
+        return data as Data
     }
 
-    static func writeImage(
-        _ image: CGImage, format: ExportImageFormat, to url: URL, dpi: Double = 300.0
-    ) throws {
+    private static func encodeImage(_ image: CGImage, format: ExportImageFormat, dpi: Double = 300.0) throws -> Data {
         switch format {
-        case .png:
-            try writePNG(image, to: url, dpi: dpi)
-        case .tiff:
-            try writeTIFF(image, to: url, dpi: dpi)
+        case .png: return try encodePNG(image, dpi: dpi)
+        case .tiff: return try encodeTIFF(image, dpi: dpi)
         }
     }
 
-    static func writeRaw16TIFF(pixels: [UInt16], width: Int, height: Int, to url: URL) throws {
+    private static func encodeRaw16TIFF(pixels: [UInt16], width: Int, height: Int) throws -> Data {
         guard width > 0, height > 0, pixels.count == width * height else {
-            throw ExportError.imageRenderFailed("16-bit 像素数组长度与分辨率不匹配")
+            throw ExportError.imageRenderFailed(L10n.tr("16 位像素数组长度与分辨率不匹配"))
         }
         let byteCount = width * height * 2
         let rawData = pixels.withUnsafeBufferPointer { buf in
             Data(bytes: buf.baseAddress!, count: byteCount)
         }
         guard let provider = CGDataProvider(data: rawData as CFData) else {
-            throw ExportError.imageRenderFailed("无法构造 TIFF 数据提供器")
+            throw ExportError.imageRenderFailed(L10n.tr("无法构造 TIFF 数据提供器"))
         }
         let colorSpace = CGColorSpaceCreateDeviceGray()
         let bitmapInfo = CGBitmapInfo(
@@ -132,18 +123,12 @@ enum Exporter {
                 intent: .defaultIntent
             )
         else {
-            throw ExportError.imageRenderFailed("无法创建 16-bit CGImage")
+            throw ExportError.imageRenderFailed(L10n.tr("无法创建 16 位 CGImage"))
         }
-
-        guard
-            let dest = CGImageDestinationCreateWithURL(
-                url as CFURL,
-                UTType.tiff.identifier as CFString,
-                1,
-                nil
-            )
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.tiff.identifier as CFString, 1, nil)
         else {
-            throw ExportError.destinationCreationFailed(url)
+            throw ExportError.imageRenderFailed(L10n.tr("无法创建 16 位 TIFF 编码器"))
         }
         let tiffProps: [CFString: Any] = [
             kCGImagePropertyTIFFCompression: 1  // Uncompressed lossless
@@ -155,6 +140,277 @@ enum Exporter {
         ]
         CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
+            throw ExportError.imageRenderFailed(L10n.tr("16 位 TIFF 编码失败"))
+        }
+        return data as Data
+    }
+
+    /// Writes complete data to a hidden temporary file inside `directory` so readers never observe partial files.
+    private static func writeStagedTempFile(_ data: Data, in directory: URL) throws -> URL {
+        let tempURL = directory.appendingPathComponent(".openblt2-tmp-\(UUID().uuidString)")
+        let fd = tempURL.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else {
+                errno = EINVAL
+                return -1
+            }
+            return Darwin.open(cPath, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        }
+        guard fd >= 0 else {
+            throw ExportError.destinationCreationFailed(tempURL)
+        }
+        let writeOK: Bool = data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return true }
+            var remaining = rawBuf.count
+            var offset = 0
+            while remaining > 0 {
+                let written = Darwin.write(fd, base.advanced(by: offset), remaining)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if written == 0 { return false }
+                offset += written
+                remaining -= written
+            }
+            return true
+        }
+        let closeOK = Darwin.close(fd) == 0
+        if !writeOK || !closeOK {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw ExportError.writeFailed(tempURL)
+        }
+        // Restore standard 0644 permissions before publishing.
+        tempURL.withUnsafeFileSystemRepresentation { cPath in
+            if let cPath { _ = Darwin.chmod(cPath, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) }
+        }
+        return tempURL
+    }
+
+    private enum ExclusiveCommitResult {
+        case committed
+        case exists
+    }
+
+    /// Atomically publishes a finished staged file to `destURL` without ever overwriting an existing file.
+    private static func commitStagedFileExclusively(from tempURL: URL, to destURL: URL) throws -> ExclusiveCommitResult {
+        let renameErr: Int32 = tempURL.withUnsafeFileSystemRepresentation { src in
+            destURL.withUnsafeFileSystemRepresentation { dst in
+                guard let src, let dst else { return EINVAL }
+                if Darwin.renameatx_np(AT_FDCWD, src, AT_FDCWD, dst, UInt32(RENAME_EXCL)) == 0 {
+                    return 0
+                }
+                return errno
+            }
+        }
+        if renameErr == 0 { return .committed }
+        if renameErr == EEXIST { return .exists }
+
+        // Fallback for non-APFS/network filesystems that do not support RENAME_EXCL: atomic POSIX hard-link + unlink.
+        if renameErr == ENOTSUP || renameErr == EINVAL {
+            let linkErr: Int32 = tempURL.withUnsafeFileSystemRepresentation { src in
+                destURL.withUnsafeFileSystemRepresentation { dst in
+                    guard let src, let dst else { return EINVAL }
+                    if Darwin.link(src, dst) == 0 { return 0 }
+                    return errno
+                }
+            }
+            if linkErr == 0 {
+                try? FileManager.default.removeItem(at: tempURL)
+                return .committed
+            }
+            if linkErr == EEXIST { return .exists }
+            // Final fallback for filesystems without hard links (e.g. FAT32/exFAT): exclusive create + write.
+            if linkErr == ENOTSUP || linkErr == EPERM || linkErr == EMLINK {
+                let data = try Data(contentsOf: tempURL)
+                let fd = destURL.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+                    guard let cPath else {
+                        errno = EINVAL
+                        return -1
+                    }
+                    return Darwin.open(cPath, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
+                }
+                if fd < 0 {
+                    if errno == EEXIST { return .exists }
+                    throw ExportError.destinationCreationFailed(destURL)
+                }
+                let ok: Bool = data.withUnsafeBytes { rawBuf in
+                    guard let base = rawBuf.baseAddress else { return true }
+                    var remaining = rawBuf.count
+                    var offset = 0
+                    while remaining > 0 {
+                        let written = Darwin.write(fd, base.advanced(by: offset), remaining)
+                        if written < 0 {
+                            if errno == EINTR { continue }
+                            return false
+                        }
+                        if written == 0 { return false }
+                        offset += written
+                        remaining -= written
+                    }
+                    return true
+                }
+                let closed = Darwin.close(fd) == 0
+                if !ok || !closed {
+                    try? FileManager.default.removeItem(at: destURL)
+                    throw ExportError.writeFailed(destURL)
+                }
+                try? FileManager.default.removeItem(at: tempURL)
+                return .committed
+            }
+        }
+        throw ExportError.writeFailed(destURL)
+    }
+
+    /// Atomically publishes a single staged file with an exclusive auto-incrementing suffix if needed.
+    @discardableResult
+    private static func publishSingleExclusively(
+        _ data: Data, baseName: String, suffix: String, in directory: URL, isCancelled: () -> Bool
+    ) throws -> URL? {
+        if isCancelled() { return nil }
+        let tempURL = try writeStagedTempFile(data, in: directory)
+        var cleanupTemp = true
+        defer { if cleanupTemp { try? FileManager.default.removeItem(at: tempURL) } }
+        if isCancelled() { return nil }
+
+        for attempt in 1...10_000 {
+            let fileName = attempt == 1 ? "\(baseName)\(suffix)" : "\(baseName)_\(attempt)\(suffix)"
+            let destURL = directory.appendingPathComponent(fileName)
+            switch try commitStagedFileExclusively(from: tempURL, to: destURL) {
+            case .committed:
+                cleanupTemp = false
+                return destURL
+            case .exists:
+                continue
+            }
+        }
+        throw ExportError.destinationCreationFailed(directory.appendingPathComponent("\(baseName)\(suffix)"))
+    }
+
+    private struct FileIdentity: Equatable {
+        let dev: dev_t
+        let ino: ino_t
+    }
+
+    private static func fileIdentity(of url: URL) -> FileIdentity? {
+        url.withUnsafeFileSystemRepresentation { cPath in
+            guard let cPath else { return nil }
+            var st = stat()
+            guard Darwin.lstat(cPath, &st) == 0 else { return nil }
+            return FileIdentity(dev: st.st_dev, ino: st.st_ino)
+        }
+    }
+
+    private static func existingDirectoryLowercasedNames(in directory: URL) -> Set<String> {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
+        return Set(names.map { $0.lowercased() })
+    }
+
+    /// Atomically commits all staged outputs of one sample under a single collision-free base name so
+    /// companion layers (e.g. luminescence + brightfield) and CSV metadata never diverge on concurrent races.
+    private static func commitSampleGroupAtomically(
+        staged: [(suffix: String, tempURL: URL)],
+        guardSuffixes: [String],
+        initialBase: String,
+        in directory: URL
+    ) throws -> String {
+        guard !staged.isEmpty else { return initialBase }
+        let fm = FileManager.default
+        let tempIdentities = staged.map { fileIdentity(of: $0.tempURL) }
+        for attempt in 1...10_000 {
+            let candidate = attempt == 1 ? initialBase : "\(initialBase)_\(attempt)"
+            let existingLower = existingDirectoryLowercasedNames(in: directory)
+            if guardSuffixes.contains(where: { existingLower.contains("\(candidate)\($0)".lowercased()) }) {
+                continue
+            }
+            var committed: [(tempURL: URL, destURL: URL, identity: FileIdentity?)] = []
+            var collided = false
+
+            func rollbackCommitted() -> [String] {
+                var leftovers: [String] = []
+                for pair in committed.reversed() {
+                    if let expectedID = pair.identity, let currentID = fileIdentity(of: pair.destURL),
+                        currentID != expectedID
+                    {
+                        leftovers.append(pair.destURL.lastPathComponent)
+                        continue
+                    }
+                    do {
+                        try fm.moveItem(at: pair.destURL, to: pair.tempURL)
+                    } catch {
+                        leftovers.append(pair.destURL.lastPathComponent)
+                    }
+                }
+                return leftovers
+            }
+
+            do {
+                for (index, item) in staged.enumerated() {
+                    let destURL = directory.appendingPathComponent("\(candidate)\(item.suffix)")
+                    switch try commitStagedFileExclusively(from: item.tempURL, to: destURL) {
+                    case .committed:
+                        committed.append((item.tempURL, destURL, tempIdentities[index]))
+                    case .exists:
+                        collided = true
+                    }
+                    if collided { break }
+                }
+            } catch {
+                let leftovers = rollbackCommitted()
+                if !leftovers.isEmpty {
+                    throw ExportError.imageRenderFailed(
+                        L10n.fmt("导出回滚失败，目标目录可能残留部分文件：%@", leftovers.joined(separator: ", "))
+                    )
+                }
+                throw error
+            }
+            if !collided {
+                return candidate
+            }
+            let leftovers = rollbackCommitted()
+            if !leftovers.isEmpty {
+                throw ExportError.imageRenderFailed(
+                    L10n.fmt("导出回滚失败，目标目录可能残留部分文件：%@", leftovers.joined(separator: ", "))
+                )
+            }
+        }
+        throw ExportError.destinationCreationFailed(directory.appendingPathComponent("\(initialBase)\(staged[0].suffix)"))
+    }
+
+    static func writePNG(_ image: CGImage, to url: URL, dpi: Double = 300.0) throws {
+        let data = try encodePNG(image, dpi: dpi)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw ExportError.writeFailed(url)
+        }
+    }
+
+    /// Lossless 300 DPI sRGB/RGBA TIFF suitable for journal submission (preserves alpha for cutouts/transparent bars).
+    static func writeTIFF(_ image: CGImage, to url: URL, dpi: Double = 300.0) throws {
+        let data = try encodeTIFF(image, dpi: dpi)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw ExportError.writeFailed(url)
+        }
+    }
+
+    static func writeImage(
+        _ image: CGImage, format: ExportImageFormat, to url: URL, dpi: Double = 300.0
+    ) throws {
+        switch format {
+        case .png:
+            try writePNG(image, to: url, dpi: dpi)
+        case .tiff:
+            try writeTIFF(image, to: url, dpi: dpi)
+        }
+    }
+
+    static func writeRaw16TIFF(pixels: [UInt16], width: Int, height: Int, to url: URL) throws {
+        let data = try encodeRaw16TIFF(pixels: pixels, width: width, height: height)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
             throw ExportError.writeFailed(url)
         }
     }
@@ -194,6 +450,7 @@ enum Exporter {
     /// Generate collision-free unique base names across the entire batch and existing target directory
     static func uniqueExportNames(for samples: [BLT2Sample], in directory: URL, suffixes: [String]) -> [UUID: String] {
         let fm = FileManager.default
+        let existingLower = existingDirectoryLowercasedNames(in: directory)
         var used = Set<String>()
         var mapping: [UUID: String] = [:]
 
@@ -217,7 +474,10 @@ enum Exporter {
             func collides(_ base: String) -> Bool {
                 if used.contains(base.lowercased()) { return true }
                 for suf in suffixes {
-                    if fm.fileExists(atPath: directory.appendingPathComponent(base + suf).path) {
+                    let name = base + suf
+                    if existingLower.contains(name.lowercased())
+                        || fm.fileExists(atPath: directory.appendingPathComponent(name).path)
+                    {
                         return true
                     }
                 }
@@ -235,17 +495,6 @@ enum Exporter {
             mapping[s.id] = candidate
         }
         return mapping
-    }
-
-    private static func uniqueTopLevelURL(_ baseName: String, ext: String, in directory: URL) -> URL {
-        let fm = FileManager.default
-        var url = directory.appendingPathComponent("\(baseName).\(ext)")
-        var idx = 2
-        while fm.fileExists(atPath: url.path) {
-            url = directory.appendingPathComponent("\(baseName)_\(idx).\(ext)")
-            idx += 1
-        }
-        return url
     }
 
     struct BatchExportOptions: Sendable {
@@ -332,7 +581,9 @@ enum Exporter {
         if options.exportBrightfield { suffixes.append("_brightfield.\(ext)") }
         if options.exportRaw16TIFF {
             suffixes.append("_luminescence_raw16.tif")
+            suffixes.append("_luminescence_raw16.tiff")
             suffixes.append("_brightfield_raw16.tif")
+            suffixes.append("_brightfield_raw16.tiff")
         }
         let nameMap = uniqueExportNames(for: samples, in: directory, suffixes: suffixes)
 
@@ -359,148 +610,204 @@ enum Exporter {
         var bfSettings = snapshot
         bfSettings.displayMode = .brightfield
 
-        for sample in samples {
-            if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
-            let exportBase = nameMap[sample.id] ?? sanitizeFilenameComponent(sample.displayName)
-
-            if options.exportOverlay {
-                guard let img = ImageRenderer.renderSample(sample, settings: overlaySettings) else {
-                    throw ExportError.imageRenderFailed("\(sample.displayName) 叠图渲染失败")
-                }
-                try writeImage(
-                    img, format: options.imageFormat,
-                    to: directory.appendingPathComponent("\(exportBase)_overlay.\(ext)"))
-                count += 1
+        func wrapPartial(_ error: Error) -> Error {
+            if count > 0 {
+                return ExportError.partialBatchFailure(
+                    written: count,
+                    directoryName: directory.lastPathComponent,
+                    underlyingDescription: error.localizedDescription
+                )
             }
-
-            if options.exportOverlayWithScale {
-                let compositeSettings = sample.brightfield != nil ? overlaySettings : lumSettings
-                guard let img = ImageRenderer.renderSampleWithColorbar(sample, settings: compositeSettings) else {
-                    throw ExportError.imageRenderFailed("\(sample.displayName) 带标尺组合图渲染失败")
-                }
-                try writeImage(
-                    img, format: options.imageFormat,
-                    to: directory.appendingPathComponent("\(exportBase)_with_scale.\(ext)"))
-                count += 1
-            }
-
-            if options.exportLuminescence {
-                guard let img = ImageRenderer.renderSample(sample, settings: lumSettings) else {
-                    throw ExportError.imageRenderFailed("\(sample.displayName) 发光图渲染失败")
-                }
-                try writeImage(
-                    img, format: options.imageFormat,
-                    to: directory.appendingPathComponent("\(exportBase)_luminescence.\(ext)"))
-                count += 1
-            }
-
-            if options.exportCutout {
-                guard let img = ImageRenderer.renderSample(sample, settings: cutoutSettings) else {
-                    throw ExportError.imageRenderFailed("\(sample.displayName) 透明层渲染失败")
-                }
-                try writeImage(
-                    img, format: options.imageFormat,
-                    to: directory.appendingPathComponent("\(exportBase)_cutout.\(ext)"))
-                count += 1
-            }
-
-            if options.exportBrightfield {
-                guard let img = ImageRenderer.renderSample(sample, settings: bfSettings) else {
-                    throw ExportError.imageRenderFailed("\(sample.displayName) 明场图渲染失败")
-                }
-                try writeImage(
-                    img, format: options.imageFormat,
-                    to: directory.appendingPathComponent("\(exportBase)_brightfield.\(ext)"))
-                count += 1
-            }
-
-            if options.exportRaw16TIFF {
-                let lumURL = directory.appendingPathComponent("\(exportBase)_luminescence_raw16.tif")
-                try writeRaw16TIFF(pixels: sample.luminescence, width: sample.width, height: sample.height, to: lumURL)
-                count += 1
-                if sample.sourceFormat == "BLT2", let bf = sample.brightfield {
-                    let bfURL = directory.appendingPathComponent("\(exportBase)_brightfield_raw16.tif")
-                    try writeRaw16TIFF(pixels: bf, width: sample.width, height: sample.height, to: bfURL)
-                    count += 1
-                }
-            }
-
-            let (lo, hi) = snapshot.effectiveRange(for: sample)
-            let effectiveROI = roisBySample[sample.id] ?? sharedROI
-            let stats = effectiveROI.flatMap {
-                ImageRenderer.computeROIStats(sample: sample, roi: $0, settings: snapshot)
-            }
-            let scaleMode = snapshot.useLogScale ? "Log10" : "Linear"
-            let expStr = sample.exposureMs.map(String.init) ?? ""
-            let roiCols: String
-            if let st = stats {
-                roiCols =
-                    "\(st.pixelCount),\(String(format: "%.1f", st.totalCounts)),\(String(format: "%.1f", st.netTotalAboveMin)),\(String(format: "%.2f", st.mean)),\(st.maxVal),\(String(format: "%.2f", st.stdDev))"
-            } else {
-                roiCols = ",,,,,"
-            }
-            csvRows.append(
-                [
-                    escapeCSV(exportBase),
-                    escapeCSV(sample.displayName),
-                    escapeCSV(sample.url.lastPathComponent),
-                    "\(sample.width)",
-                    "\(sample.height)",
-                    expStr,
-                    scaleMode,
-                    snapshot.useUnifiedScale ? "true" : "false",
-                    "\(Int(lo.rounded()))",
-                    "\(Int(hi.rounded()))",
-                    escapeCSV(snapshot.colormap.shortName),
-                    "\(sample.lumActualMin)",
-                    "\(sample.lumActualMax)",
-                    roiCols,
-                ].joined(separator: ","))
-            completedSteps += 1
-            onProgress?(completedSteps, max(totalSteps, 1))
+            return error
         }
 
-        if options.exportGrid {
-            if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
-            var gridSettings = snapshot
-            gridSettings.displayMode = options.gridDisplayMode
-            if gridSettings.displayMode == .cutout { gridSettings.transparentBelowMin = true }
-            guard let gridImg = ImageRenderer.renderFigureGrid(samples: samples, settings: gridSettings) else {
-                throw ExportError.imageRenderFailed("多样本拼图渲染失败")
-            }
-            try writeImage(
-                gridImg, format: options.imageFormat,
-                to: uniqueTopLevelURL("00_Figure_Grid", ext: ext, in: directory))
-            count += 1
-            completedSteps += 1
-            onProgress?(completedSteps, max(totalSteps, 1))
-        }
+        do {
+            for sample in samples {
+                if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
+                let initialBase = nameMap[sample.id] ?? sanitizeFilenameComponent(sample.displayName)
+                var staged: [(suffix: String, tempURL: URL)] = []
+                func cleanupStaged() {
+                    for item in staged { try? FileManager.default.removeItem(at: item.tempURL) }
+                    staged.removeAll()
+                }
+                do {
+                    if options.exportOverlay {
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        guard let img = ImageRenderer.renderSample(sample, settings: overlaySettings) else {
+                            throw ExportError.imageRenderFailed(L10n.fmt("%@ 叠图渲染失败", sample.displayName))
+                        }
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let encoded = try encodeImage(img, format: options.imageFormat)
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let tmp = try writeStagedTempFile(encoded, in: directory)
+                        staged.append(("_overlay.\(ext)", tmp))
+                    }
 
-        if options.exportColorbar, let first = samples.first {
-            if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
-            let (lo, hi) = snapshot.effectiveRange(for: first)
-            guard
-                let barImg = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snapshot, width: 320, height: 1100)
-            else {
-                throw ExportError.imageRenderFailed("独立标尺渲染失败")
-            }
-            try writeImage(
-                barImg, format: options.imageFormat,
-                to: uniqueTopLevelURL("00_Colorbar", ext: ext, in: directory))
-            count += 1
-            completedSteps += 1
-            onProgress?(completedSteps, max(totalSteps, 1))
-        }
+                    if options.exportOverlayWithScale {
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let compositeSettings = sample.brightfield != nil ? overlaySettings : lumSettings
+                        guard let img = ImageRenderer.renderSampleWithColorbar(sample, settings: compositeSettings) else {
+                            throw ExportError.imageRenderFailed(L10n.fmt("%@ 带标尺组合图渲染失败", sample.displayName))
+                        }
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let encoded = try encodeImage(img, format: options.imageFormat)
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let tmp = try writeStagedTempFile(encoded, in: directory)
+                        staged.append(("_with_scale.\(ext)", tmp))
+                    }
 
-        if options.exportMetadataCSV {
-            if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
-            let csv = csvRows.joined(separator: "\n") + "\n"
-            try csv.write(
-                to: uniqueTopLevelURL("00_Scale_Metadata", ext: "csv", in: directory), atomically: true, encoding: .utf8
-            )
-            count += 1
-            completedSteps += 1
-            onProgress?(completedSteps, max(totalSteps, 1))
+                    if options.exportLuminescence {
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        guard let img = ImageRenderer.renderSample(sample, settings: lumSettings) else {
+                            throw ExportError.imageRenderFailed(L10n.fmt("%@ 发光图渲染失败", sample.displayName))
+                        }
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let encoded = try encodeImage(img, format: options.imageFormat)
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let tmp = try writeStagedTempFile(encoded, in: directory)
+                        staged.append(("_luminescence.\(ext)", tmp))
+                    }
+
+                    if options.exportCutout {
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        guard let img = ImageRenderer.renderSample(sample, settings: cutoutSettings) else {
+                            throw ExportError.imageRenderFailed(L10n.fmt("%@ 透明层渲染失败", sample.displayName))
+                        }
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let encoded = try encodeImage(img, format: options.imageFormat)
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let tmp = try writeStagedTempFile(encoded, in: directory)
+                        staged.append(("_cutout.\(ext)", tmp))
+                    }
+
+                    if options.exportBrightfield {
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        guard let img = ImageRenderer.renderSample(sample, settings: bfSettings) else {
+                            throw ExportError.imageRenderFailed(L10n.fmt("%@ 明场图渲染失败", sample.displayName))
+                        }
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let encoded = try encodeImage(img, format: options.imageFormat)
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let tmp = try writeStagedTempFile(encoded, in: directory)
+                        staged.append(("_brightfield.\(ext)", tmp))
+                    }
+
+                    if options.exportRaw16TIFF {
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let lumEncoded = try encodeRaw16TIFF(
+                            pixels: sample.luminescence, width: sample.width, height: sample.height)
+                        if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                        let lumTmp = try writeStagedTempFile(lumEncoded, in: directory)
+                        staged.append(("_luminescence_raw16.tif", lumTmp))
+                        if sample.sourceFormat == "BLT2", let bf = sample.brightfield {
+                            if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                            let bfEncoded = try encodeRaw16TIFF(pixels: bf, width: sample.width, height: sample.height)
+                            if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                            let bfTmp = try writeStagedTempFile(bfEncoded, in: directory)
+                            staged.append(("_brightfield_raw16.tif", bfTmp))
+                        }
+                    }
+
+                    if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
+                    let exportBase = try commitSampleGroupAtomically(
+                        staged: staged, guardSuffixes: suffixes, initialBase: initialBase, in: directory)
+                    count += staged.count
+                    staged.removeAll()
+
+                    let (lo, hi) = snapshot.effectiveRange(for: sample)
+                    let effectiveROI = roisBySample[sample.id] ?? sharedROI
+                    let stats = effectiveROI.flatMap {
+                        ImageRenderer.computeROIStats(sample: sample, roi: $0, settings: snapshot)
+                    }
+                    let scaleMode = snapshot.useLogScale ? "Log10" : "Linear"
+                    let expStr = sample.exposureMs.map(String.init) ?? ""
+                    let roiCols: String
+                    if let st = stats {
+                        roiCols =
+                            "\(st.pixelCount),\(String(format: "%.1f", st.totalCounts)),\(String(format: "%.1f", st.netTotalAboveMin)),\(String(format: "%.2f", st.mean)),\(st.maxVal),\(String(format: "%.2f", st.stdDev))"
+                    } else {
+                        roiCols = ",,,,,"
+                    }
+                    csvRows.append(
+                        [
+                            escapeCSV(exportBase),
+                            escapeCSV(sample.displayName),
+                            escapeCSV(sample.url.lastPathComponent),
+                            "\(sample.width)",
+                            "\(sample.height)",
+                            expStr,
+                            scaleMode,
+                            snapshot.useUnifiedScale ? "true" : "false",
+                            "\(Int(lo.rounded()))",
+                            "\(Int(hi.rounded()))",
+                            escapeCSV(snapshot.colormap.csvIdentifier),
+                            "\(sample.lumActualMin)",
+                            "\(sample.lumActualMax)",
+                            roiCols,
+                        ].joined(separator: ","))
+                } catch {
+                    cleanupStaged()
+                    throw error
+                }
+                completedSteps += 1
+                onProgress?(completedSteps, max(totalSteps, 1))
+            }
+
+            if options.exportGrid {
+                if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
+                var gridSettings = snapshot
+                gridSettings.displayMode = options.gridDisplayMode
+                if gridSettings.displayMode == .cutout { gridSettings.transparentBelowMin = true }
+                guard let gridImg = ImageRenderer.renderFigureGrid(samples: samples, settings: gridSettings) else {
+                    throw ExportError.imageRenderFailed(L10n.tr("多样本拼图渲染失败"))
+                }
+                if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
+                let encoded = try encodeImage(gridImg, format: options.imageFormat)
+                guard try publishSingleExclusively(
+                    encoded, baseName: "00_Figure_Grid", suffix: ".\(ext)", in: directory, isCancelled: isCancelled
+                ) != nil else {
+                    return BatchExportResult(written: count, cancelled: true)
+                }
+                count += 1
+                completedSteps += 1
+                onProgress?(completedSteps, max(totalSteps, 1))
+            }
+
+            if options.exportColorbar, let first = samples.first {
+                if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
+                let (lo, hi) = snapshot.effectiveRange(for: first)
+                guard
+                    let barImg = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snapshot, width: 320, height: 1100)
+                else {
+                    throw ExportError.imageRenderFailed(L10n.tr("独立标尺渲染失败"))
+                }
+                if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
+                let encoded = try encodeImage(barImg, format: options.imageFormat)
+                guard try publishSingleExclusively(
+                    encoded, baseName: "00_Colorbar", suffix: ".\(ext)", in: directory, isCancelled: isCancelled
+                ) != nil else {
+                    return BatchExportResult(written: count, cancelled: true)
+                }
+                count += 1
+                completedSteps += 1
+                onProgress?(completedSteps, max(totalSteps, 1))
+            }
+
+            if options.exportMetadataCSV {
+                if isCancelled() { return BatchExportResult(written: count, cancelled: true) }
+                // Prefix UTF-8 BOM so Microsoft Excel displays CJK sample names cleanly without mojibake.
+                let csv = "\u{FEFF}" + csvRows.joined(separator: "\n") + "\n"
+                guard try publishSingleExclusively(
+                    Data(csv.utf8), baseName: "00_Scale_Metadata", suffix: ".csv", in: directory, isCancelled: isCancelled
+                ) != nil else {
+                    return BatchExportResult(written: count, cancelled: true)
+                }
+                count += 1
+                completedSteps += 1
+                onProgress?(completedSteps, max(totalSteps, 1))
+            }
+        } catch {
+            throw wrapPartial(error)
         }
 
         return BatchExportResult(written: count, cancelled: false)

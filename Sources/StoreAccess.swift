@@ -8,7 +8,54 @@ enum StoreID {
     static let products = [trial, lifetime]
     static let duration: TimeInterval = 72 * 3600
     static let clockTolerance: TimeInterval = 300
+    #if DEBUG
     static let environments: Set<String> = ["Production", "Sandbox", "Xcode"]
+    #else
+    static let environments: Set<String> = ["Production", "Sandbox"]
+    #endif
+}
+
+enum StoreEnvironmentResolver {
+    /// Resolves the expected StoreKit environment for offline cold-launch Keychain lookup on macOS.
+    /// Checks receipt environment first (handling macOS `_MASReceipt/receipt` sandbox tokens and
+    /// `sandboxReceipt`), then `Contents/embedded.provisionprofile` (the real macOS bundle path,
+    /// NOT `Contents/Resources/`). Release builds never return `"Xcode"`.
+    static func offlineFallbackEnvironment(
+        bundleURL: URL = Bundle.main.bundleURL,
+        receiptURL: URL? = nil,
+        isDebugBuild: Bool = {
+            #if DEBUG
+            return true
+            #else
+            return false
+            #endif
+        }()
+    ) -> String? {
+        let fm = FileManager.default
+        let effectiveReceiptURL = receiptURL ?? bundleURL.appendingPathComponent("Contents/_MASReceipt/receipt")
+        if fm.fileExists(atPath: effectiveReceiptURL.path) {
+            let name = effectiveReceiptURL.lastPathComponent
+            if name == "sandboxReceipt" {
+                if isDebugBuild, effectiveReceiptURL.deletingLastPathComponent().lastPathComponent == "StoreKit" {
+                    return "Xcode"
+                }
+                return "Sandbox"
+            }
+            if name == "receipt", let data = try? Data(contentsOf: effectiveReceiptURL, options: .mappedIfSafe) {
+                if data.range(of: Data("ProductionSandbox".utf8)) != nil
+                    || data.range(of: Data("ProductionVPPSandbox".utf8)) != nil
+                {
+                    return "Sandbox"
+                }
+            }
+        }
+        let profileURL = bundleURL.appendingPathComponent("Contents/embedded.provisionprofile")
+        let hasProvisioningProfile = fm.fileExists(atPath: profileURL.path)
+        if isDebugBuild {
+            return hasProvisioningProfile ? "Sandbox" : "Xcode"
+        }
+        return hasProvisioningProfile ? "Sandbox" : "Production"
+    }
 }
 
 enum StoreAccess: Equatable, Sendable {
@@ -58,6 +105,21 @@ struct StoreRecord: Codable, Equatable, Sendable {
             guard order.start.timeIntervalSince1970 > 0, order.start <= order.signed else { return }
             trialStart = min(trialStart ?? order.start, order.start)
             highWater = max(highWater ?? order.signed, order.signed)
+        }
+    }
+
+    mutating func merge(_ other: StoreRecord) {
+        refunds.formUnion(other.refunds)
+        lifetime.formUnion(other.lifetime)
+        lifetime.subtract(refunds)
+        if let otherStart = other.trialStart {
+            trialStart = min(trialStart ?? otherStart, otherStart)
+        }
+        if let otherHigh = other.highWater {
+            highWater = max(highWater ?? otherHigh, otherHigh)
+        }
+        if other.expired || !refunds.isEmpty {
+            expired = true
         }
     }
 

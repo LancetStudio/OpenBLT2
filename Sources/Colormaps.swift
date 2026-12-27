@@ -2,27 +2,54 @@ import Foundation
 import SwiftUI
 
 enum FluorescenceColormap: String, CaseIterable, Identifiable, Sendable {
-    case bltRainbow = "BLT 风格彩虹"
-    case ivisRainbow = "IVIS 风格彩虹"
-    case inferno = "Inferno"
-    case magma = "Magma (暗紫)"
-    case fire = "Fire"
-    case viridis = "Viridis"
-    case hot = "Hot (黑红黄白)"
-    case grayscale = "灰度 (Gray)"
+    case bltRainbow = "bltRainbow"
+    case ivisRainbow = "ivisRainbow"
+    case inferno = "inferno"
+    case magma = "magma"
+    case fire = "fire"
+    case viridis = "viridis"
+    case hot = "hot"
+    case grayscale = "grayscale"
 
     var id: String { rawValue }
 
-    var shortName: String {
+    var localizedTitle: String {
         switch self {
-        case .bltRainbow: return "BLT 风格"
-        case .ivisRainbow: return "IVIS 风格彩虹"
+        case .bltRainbow: return L10n.tr("BLT 风格彩虹")
+        case .ivisRainbow: return L10n.tr("IVIS 风格彩虹")
         case .inferno: return "Inferno"
         case .magma: return "Magma"
         case .fire: return "Fire"
         case .viridis: return "Viridis"
         case .hot: return "Hot"
-        case .grayscale: return "灰度"
+        case .grayscale: return L10n.tr("灰度")
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .bltRainbow: return L10n.tr("BLT 风格")
+        case .ivisRainbow: return L10n.tr("IVIS 风格")
+        case .inferno: return "Inferno"
+        case .magma: return "Magma"
+        case .fire: return "Fire"
+        case .viridis: return "Viridis"
+        case .hot: return "Hot"
+        case .grayscale: return L10n.tr("灰度")
+        }
+    }
+
+    /// Stable, locale-independent ASCII identifier for CSV metadata and exported filenames.
+    var csvIdentifier: String {
+        switch self {
+        case .bltRainbow: return "BLT_Rainbow"
+        case .ivisRainbow: return "IVIS_Rainbow"
+        case .inferno: return "Inferno"
+        case .magma: return "Magma"
+        case .fire: return "Fire"
+        case .viridis: return "Viridis"
+        case .hot: return "Hot"
+        case .grayscale: return "Grayscale"
         }
     }
 

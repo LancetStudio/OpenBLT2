@@ -253,8 +253,99 @@ struct VerifyWorkspace {
         precondition(state.settings.crop == .full && state.canRedo)
         state.redo()
         precondition(state.settings.crop == .centered)
+
+        // Verify resized re-import prunes invalidated per-sample ROI from undo history AND preserves later crop action name.
+        state.clearAllSamples()
+        try write(raw, 1000, size: 128)
+        try await load([raw])
+        let bigROI = ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 80, y: 80, width: 40, height: 40))
+        state.setActiveROI(bigROI)
+        state.setCrop(.centered)
+        try write(raw, 2000, size: 64)
+        try await load([raw])
+        precondition(state.activeROI == nil)
+        precondition(state.undoActionName == L10n.tr("裁切"), "Undo actionName corrupted after resize: \(state.undoActionName ?? "nil")")
+        state.undo()
+        precondition(state.settings.crop == .full && state.activeROI == nil, "Undo resurrected invalidated ROI after resize!")
+
+        // Verify resized re-import after importing a second sample leaves no no-op undo entries.
+        state.clearAllSamples()
+        try write(raw, 1000, size: 128)
+        try await load([raw])
+        state.setActiveROI(ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 10, y: 10, width: 30, height: 30)))
+        try write(b, 1500, size: 64)
+        try await load([b])
+        try write(raw, 2000, size: 64)
+        try await load([raw])
+        precondition(!state.canUndo, "No-op undo entry survived after multi-sample resize reload!")
+
+        // Verify entering beginCrop() from Grid view with crop == .full renders full frame instead of spinning forever.
+        state.viewMode = .grid
+        state.activeSampleID = state.samples.last!.id
+        precondition(state.activeRenderedFrame == nil)
+        state.beginCrop()
+        for _ in 0..<200 {
+            if state.activeRenderedFrame != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(state.activeRenderedFrame != nil, "beginCrop() from Grid with crop == .full never rendered!")
+        state.finishCrop(apply: false)
+        state.viewMode = .single
+
+        // Verify removeSample prunes deleted sample's ROI from undo history (no zombie ROI).
+        let remID = state.activeSampleID!
+        state.setActiveROI(ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 4, y: 4, width: 20, height: 20)))
+        state.setActiveROI(ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 10, y: 10, width: 20, height: 20)))
+        state.removeSample(remID)
+        state.undo()
+        precondition(state.roisBySample[remID] == nil, "Undo resurrected zombie ROI after removeSample!")
+
+        // Verify mixed-resolution shared ROI does not jump on unrelated axis nudge OR single-axis numeric edit.
+        let outOfBoundsROI = ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 450.25, y: 10, width: 100.5, height: 20))
+        let nudgedMixed = AppState.translateROI(outOfBoundsROI, dx: 0, dy: 1, width: 512, height: 512)
+        precondition(nudgedMixed.pixelRect.minX == 450.25 && nudgedMixed.pixelRect.minY == 11, "Unexpected jump on mixed-res ROI")
+        state.setShareROIAcrossSamples(true)
+        state.setActiveROI(outOfBoundsROI)
+        state.updateActiveROICoordinate(.y, to: 15)
+        precondition(state.sharedROI?.pixelRect.minX == 450.25 && state.sharedROI?.pixelRect.minY == 15
+            && state.sharedROI?.pixelRect.width == 100.5, "Single-axis numeric edit altered untouched shared ROI X/W!")
+        state.setShareROIAcrossSamples(false)
+
+        // Verify keyboard/numeric ROI creation, nudge, and resize helpers.
+        state.createDefaultROI(.ellipse)
+        precondition(state.activeROI?.shape == .ellipse && state.activeROIStats != nil)
+        let beforeNudge = state.activeROI!.pixelRect
+        state.nudgeActiveROI(dx: 2, dy: -1)
+        precondition(state.activeROI!.pixelRect.minX == beforeNudge.minX + 2 && state.activeROI!.pixelRect.minY == beforeNudge.minY - 1)
+        state.updateActiveROIRect(x: 5, y: 6, width: 20, height: 18)
+        precondition(state.activeROI!.pixelRect == CGRect(x: 5, y: 6, width: 20, height: 18))
+
+        // Verify batch sheet preserves exportOverlayWithScale across unified toggles.
+        state.showBatchOptions()
+        state.batchOptions.exportOverlayWithScale = true
+        state.configureBatch(unified: false)
+        state.configureBatch(unified: true)
+        precondition(state.batchOptions.exportOverlayWithScale == true, "Toggling unified dropped composite selection")
+        state.showBatchExportSheet = false
+
+        // Verify 1x1 tiny image default ROI stays in bounds and yields 1 sampled pixel for both rectangle and ellipse.
+        let tinyURL = dir.appendingPathComponent("Tiny1x1_luminescence_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: [4200], width: 1, height: 1, to: tinyURL)
+        try await load([tinyURL])
+        for shape: ROIShape in [.ellipse, .rectangle] {
+            state.createDefaultROI(shape)
+            precondition(state.activeROI?.pixelRect == CGRect(x: 0, y: 0, width: 1, height: 1), "1x1 default ROI out of bounds: \(String(describing: state.activeROI))")
+            precondition(state.activeROIStats?.pixelCount == 1 && state.activeROIStats?.mean == 4200, "1x1 default ROI had zero sampled pixels!")
+        }
+
+        // Verify bilingual language switching API & dynamic undoActionName localization.
+        precondition(L10n.resolvedLocalization(for: .english) == "en")
+        precondition(L10n.resolvedLocalization(for: .zhHans) == "zh-Hans")
+        precondition(L10n.resolvedLocalization(for: .system, systemLanguages: ["en-US"]) == "en")
+        precondition(L10n.resolvedLocalization(for: .system, systemLanguages: ["zh-Hans-CN"]) == "zh-Hans")
+
         state.clearAllSamples()
         precondition(state.settings.crop == .full && !state.canUndo && !state.canRedo)
-        print("PASS: reload, pairing, ROI invalidation, errors, batch options, copy scopes, undo/redo, shared ROI, scale isolation and visible feedback")
+        print("PASS: reload, pairing, ROI invalidation, undo pruning, grid crop, keyboard/single-axis ROI, errors, batch options, copy scopes, shared ROI, scale isolation and bilingual API")
     }
 }

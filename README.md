@@ -1,79 +1,78 @@
 # OpenBLT2
 
-Native macOS viewer for BLT2 luminescence images and single-channel 16-bit TIFFs. OpenBLT2 runs offline on Apple silicon and Intel Macs with macOS 14 or later. The current interface is in Simplified Chinese.
+English | [简体中文](README.zh-CN.md)
 
-OpenBLT2 用于查看小动物活体成像数据。可在明场上叠加发光信号，选择线性或对数色标，绘制矩形或椭圆 ROI，并导出 PNG、16 位 TIFF 和 CSV。图像处理在本机完成。
+Native macOS viewer for BLT2 bioluminescence images and raw single-channel unsigned 16-bit TIFFs. All image processing, ROI quantification, and export run strictly offline on Apple silicon and Intel Macs with macOS 14 or later, with full English and Simplified Chinese interfaces (automatic system language detection plus live switching in **View → Language**).
 
-## 下载与安装
+Overlay luminescence signals onto brightfield anatomy, switch between linear and Log₁₀ color scales, quantify rectangular or elliptical ROIs on raw 16-bit counts, and batch export 300 DPI PNG, lossless LZW 300 DPI TIFF, raw 16-bit TIFF, and Excel-ready UTF-8 CSV tables.
 
-[下载 OpenBLT2 1.0.3（通用 DMG）](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.3/OpenBLT2-1.0.3-macOS-universal-unsigned.dmg) · [SHA-256 校验值](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.3/SHA256SUMS.txt)
+## Download and Installation
 
-**GitHub 版**免费开放全部功能，无试用期、无内购。打开 DMG 后将 OpenBLT2 拖到“应用程序”。此版本仅作本地签名，未使用 Apple 开发者证书，也未经公证。macOS 可能会阻止首次打开。请核对下载来源和校验值，并参阅 [Apple 的安全提示](https://support.apple.com/zh-cn/102445)。
+[Download OpenBLT2 1.0.4 (Universal DMG)](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.4/OpenBLT2-1.0.4-macOS-universal-unsigned.dmg) · [SHA-256 Checksums](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.4/SHA256SUMS.txt)
 
-**Mac App Store 版**通过 Apple 验证购买。确认领取试用后，全部功能可用 72 小时，到期不自动扣费。中国大陆定价为一次性 ¥38，其他地区以当地商店显示为准。已购买的用户可恢复购买。两种版本均在本机处理图像。
+- **GitHub Community Build**: Free with all features unlocked, no trial, no StoreKit dependency, and no in-app purchases. Open the DMG and drag OpenBLT2 to **Applications**. Because this community build is ad-hoc signed without a Developer ID certificate or notarization, macOS may prompt on first launch; verify the download source and SHA-256 checksum and see [Apple’s Gatekeeper guide](https://support.apple.com/en-us/102445).
+- **Mac App Store Build**: Distributed and verified through Apple’s StoreKit (connecting to Apple is required only for initial trial activation, purchase, and Restore Purchases). Starting the 3-day free trial unlocks all features for 72 hours with **no automatic billing** when it ends. Lifetime Unlock is a one-time purchase (¥38 in Mainland China; local pricing shown in other storefronts), with no subscription and full Restore Purchases support.
 
-The GitHub build is free, with no StoreKit dependency, Developer ID certificate or notarization. The separate Mac App Store build uses a 72-hour trial and a one-time purchase. No subscription is required.
+Both builds process all images, ROI calculations, and exports strictly offline on your Mac.
 
-## 使用
+## Usage
 
-1. 打开或拖入 `.blt2` 文件，也可选中实验文件夹。同一目录有 BLT2 时优先读取 BLT2，文件夹扫描向下两层。左侧样本列表支持上下拖动、右键或 `⌥⌘↑`/`⌥⌘↓` 手动调整顺序，拼图与导出顺序会同步更新。
-2. 使用 TIFF 时，选择原始的单通道无符号 16 位发光图。要补充明场，可同时选中配对文件，或打开所在目录。重新打开同一路径会刷新数据。图像尺寸改变时会清除该样本的单图 ROI。
-3. 在右侧调整标尺和配色。拼图使用全组统一标尺且不覆盖单图设置。单图与批量导出均支持 300 DPI PNG 与无损 TIFF（覆盖叠图、发光图、透明层、明场图、标尺与可选模式拼图）；缺少明场时可导出组合图（发光 + 标尺）、发光图、透明层和发光/透明拼图。
-4. 在右侧「定量」页签（或按 `⇧⌘R`）选择椭圆或矩形工具后在单图上拖动框选，拖框内可按整像素平移已有 ROI；裁切、样本排序与 ROI 调整均支持 `⌘Z` / `⇧⌘Z` 撤销重做。共用 ROI 使用相同的原图坐标，不执行图像配准。裁切和缩放只改变显示范围。定量卡片提供实时读数，可一键复制当前或勾选样本的 ROI 表格。
-5. 在「裁切导出」中点「调整裁切」，拖动原图上的边或角调整大小，拖动框内移动选区。也可以直接输入四边各自裁掉的像素数。点「完成」后，各样本按相同比例裁切，原始 TIFF 和 ROI 读数不变。
+1. **Import**: Open or drop `.blt2` files, raw single-channel unsigned 16-bit luminescence TIFFs, or an experiment folder (scans up to two nested subfolder levels; prefers `.blt2` when present in a directory). Reorder samples by dragging in the sidebar, via the context menu, or with `⌥⌘↑` / `⌥⌘↓`; figure grids and batch exports follow the updated order.
+2. **Paired TIFFs & Reloading**: Select raw 16-bit unsigned monochrome (`BlackIsZero`) luminescence TIFFs. To overlay brightfield anatomy, select the companion brightfield file together or open the containing folder. Re-opening the same path refreshes pixels; if dimensions change, incompatible per-sample ROIs and their undo entries are automatically cleared.
+3. **Scale, Colormaps & Export**: Adjust linear or Log₁₀ scales and colormaps in the right inspector. Grid view always uses the unified group scale without overwriting your Single view preference. Single and batch exports support 300 DPI PNG and lossless 300 DPI LZW TIFF (composites, overlays, luminescence, transparent cutouts, brightfield, standalone colorbars, and multi-sample grids), plus raw uncropped 16-bit TIFFs and UTF-8 BOM CSV metadata tables.
+4. **ROI Quantification**: Open the **ROI** inspector tab (`⇧⌘R`) to draw elliptical or rectangular ROIs by dragging on the image, move an existing ROI by whole source pixels by dragging inside it, or use the numeric X/Y/W/H fields and arrow nudge controls for keyboard and VoiceOver access. Shared ROIs use source-image coordinates without performing image registration. Copy measurements as a TSV table for Excel or GraphPad Prism (`⇧⌘C`). Crop, sample order, and ROI edits support `⌘Z` / `⇧⌘Z` undo/redo while preserving standard text-field typing undo.
+5. **Interactive Crop**: Click **Adjust Crop** (`⇧⌘K`) in the **Export** tab to drag edges/corners on the uncropped image, drag inside to reposition, or enter exact edge pixel insets. All samples are cropped proportionally; raw 16-bit TIFF exports and ROI quantification are unaffected by crop.
 
-**如何解释读数**　总计数与均值来自原始像素。超阈值和为 ROI 内各像素 `max(原始值 − 标尺下限, 0)` 之和，随下限变化。统一标尺不会校正曝光时间、增益或仪器响应。配色是近似显示方案。拼图预览缩小时保留局部峰值，请用单图和原始数据核对细节。
+### Interpreting Measurements
+
+Total Counts, Mean, Max, and Population SD are computed strictly from raw 16-bit luminescence pixel values using pixel-center half-open bounds. **Net Above Min** is the sum of `max(raw − scaleMin, 0)` across ROI pixels and changes with the lower display threshold. Unified scales do not calibrate exposure time, gain, or instrument response. Colormaps are display approximations. Grid preview thumbnails preserve local peak pixels when downsampled; exported figure grids use high-quality scaling (which may attenuate single-pixel highlights—always verify fine peaks in Single view and raw data).
 
 ## Privacy
 
-**隐私政策与技术支持**
+OpenBLT2 reads and processes only the files and folders you explicitly choose on your Mac. Images, filenames, and ROI measurements are never uploaded to the developer. Exported files are saved solely to the location you choose. OpenBLT2 contains no ads, analytics, or user tracking.
 
-OpenBLT2 在你的 Mac 上读取和处理你选择的图像与文件夹。图像、文件名和 ROI 测量结果不会上传给开发者。导出文件保存在你选择的位置，使用云盘时由相应的存储服务负责同步。OpenBLT2 不含广告或第三方分析工具，不跟踪用户。
+The Mac App Store build uses Apple’s StoreKit to verify trials, purchases, and purchase restoration. Access state is stored locally on device; the developer does not collect your payment details or purchase history. See [Apple’s Privacy Policy](https://www.apple.com/legal/privacy/).
 
-Mac App Store 版使用 Apple 的 StoreKit 处理试用、购买和恢复购买。试用和解锁状态保存在本机，开发者不会通过应用收集你的付款信息或购买记录。Apple 处理交易的方式见 [Apple 隐私政策](https://www.apple.com/legal/privacy/)。
+For support or privacy inquiries, contact [support@lancet.studio](mailto:support@lancet.studio) with your macOS version and reproduction steps (please avoid sending sensitive or unpublished data).
 
-如需技术支持或有隐私问题，请联系 [support@lancet.studio](mailto:support@lancet.studio)。请只提供系统版本和复现步骤，避免发送敏感数据。
+## Format Limits
 
-## Format limits
+The BLT2 reader targets the observed GV6000 Plus binary layout (1,012-byte global header, 376-byte frame headers, one luminescence frame of type 12, and an optional brightfield frame of type 1). Unknown or duplicate channel types and truncated files are rejected. Compatibility with other instruments or firmware revisions is unverified.
 
-The reader targets the observed GV6000 Plus layout with a 1,012-byte header, 376-byte frame headers, one luminescence frame (type 12) and an optional brightfield frame (type 1). Unknown or duplicate channels are rejected. Compatibility with other instruments or firmware is unverified. TIFF input must be upright and single-page. A file can contain up to 32 million pixels per frame. The shared decoded input limit is 1 GiB.
+Quantitative TIFF inputs must be upright (`Orientation = 1`), single-page, single-channel, native 16-bit (`BitsPerSample = 16`), unsigned (`SampleFormat = 1`), `BlackIsZero` (`PhotometricInterpretation = 1`), uncompressed or lossless-compressed, and completely in-bounds with no truncated strips or tiles. Frames may contain up to 32 million pixels, with a 1 GiB shared decoded image cache budget.
 
-This independent viewer provides raw pixel measurements. It does not perform radiometric calibration, segment tumors or provide diagnostic results.
+OpenBLT2 is an independent scientific viewer for raw pixel measurements. It does not perform radiometric calibration, automated segmentation, or clinical/diagnostic evaluation.
 
-## Build and test
+## Build and Test
 
-Open `OpenBLT2.xcodeproj` in Xcode and run the OpenBLT2 scheme. To build a local macOS app from a terminal with Xcode 16 or newer, use
+Open `OpenBLT2.xcodeproj` in Xcode 26 or newer (macOS 26 SDK, deployment target macOS 14.0+) and run the `OpenBLT2` scheme. To build a local Release app from the terminal:
 
 ```sh
 xcodebuild -project OpenBLT2.xcodeproj -scheme OpenBLT2 -configuration Release \
   -destination 'generic/platform=macOS' -derivedDataPath build/dd CODE_SIGN_IDENTITY=- build
 ```
 
-The app is at `build/dd/Build/Products/Release/OpenBLT2.app`. The command below runs the core regression suite with synthetic data only. The tests use a temporary directory and clean up their fixtures.
+The built app is at `build/dd/Build/Products/Release/OpenBLT2.app`. Run the standalone regression suites with synthetic fixtures:
 
 ```sh
 mkdir -p build
-xcrun swiftc -swift-version 6 -O Sources/BLT2Parser.swift Sources/Colormaps.swift \
-  Sources/Exporter.swift Sources/ImageRenderer.swift Tests/VerifyCore.swift -o build/VerifyCore
+xcrun swiftc -swift-version 6 -O Sources/Localization.swift Sources/BLT2Parser.swift \
+  Sources/Colormaps.swift Sources/Exporter.swift Sources/ImageRenderer.swift \
+  Tests/VerifyCore.swift -o build/VerifyCore
 build/VerifyCore
-```
 
-To check workspace refresh, ROI copying and export options on macOS, run
-
-```sh
-xcrun swiftc -swift-version 6 -O Sources/AppState.swift Sources/BLT2Parser.swift \
-  Sources/Colormaps.swift Sources/ContentView.swift Sources/CropEditor.swift Sources/Exporter.swift \
-  Sources/ImageRenderer.swift Sources/WorkspaceStyle.swift Tests/VerifyWorkspace.swift -o build/VerifyWorkspace
+xcrun swiftc -swift-version 6 -O Sources/Localization.swift Sources/AppState.swift \
+  Sources/BLT2Parser.swift Sources/Colormaps.swift Sources/ContentView.swift \
+  Sources/CropEditor.swift Sources/Exporter.swift Sources/ImageRenderer.swift \
+  Sources/WorkspaceStyle.swift Tests/VerifyWorkspace.swift -o build/VerifyWorkspace
 build/VerifyWorkspace
-```
 
-The default build uses the community channel. Store builds use the separate Xcode build setting `OPENBLT2_CHANNEL=store` and require the publisher’s signing configuration. The StoreKit test catalog is in `Tests/OpenBLT2.storekit`. To verify trial expiry, clock changes, refunds and purchase recovery locally, run
-
-```sh
 xcrun swiftc -swift-version 6 -O -D OPENBLT2_APPSTORE Sources/StoreAccess.swift \
   Tests/VerifyStore.swift -o build/VerifyStore
 build/VerifyStore
 ```
+
+The default channel is `community`. Mac App Store builds use `OPENBLT2_CHANNEL=store` with publisher signing; the local StoreKit test catalog is in `Tests/OpenBLT2.storekit`.
 
 ## License
 

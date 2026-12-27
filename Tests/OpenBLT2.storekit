@@ -13,7 +13,7 @@
           "locale": "zh_CN"
         },
         {
-          "description": "Try all OpenBLT2 features free for 3 days.",
+          "description": "Try all OpenBLT2 features free for 3 days. No automatic billing after the trial ends.",
           "displayName": "3-day Trial",
           "locale": "en_US"
         }

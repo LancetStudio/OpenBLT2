@@ -4,13 +4,23 @@ import Security
 import StoreKit
 
 /// Never combine a TestFlight receipt with a production purchase or another account.
-struct StoreOwner: Hashable {
+struct StoreOwner: Hashable, Codable {
     let environment: String
     let account: String
 
+    enum LoadResult {
+        case found(StoreRecord)
+        case notFound
+        case failed(OSStatus)
+    }
+
     func accepts(_ other: StoreOwner) -> Bool {
-        environment == other.environment &&
-            (account.isEmpty || other.account.isEmpty || account == other.account)
+        guard environment == other.environment else { return false }
+        if account == other.account { return true }
+        // Only a concrete authenticated owner may absorb an anonymous legacy transaction from the same
+        // live verified StoreKit snapshot. Never let an anonymous cached owner accept a concrete account
+        // and merge historical anonymous state into it.
+        return !account.isEmpty && other.account.isEmpty
     }
 
     // A random per-installation key keeps stale grants inaccessible on reinstall.
@@ -19,22 +29,119 @@ struct StoreOwner: Hashable {
         URL.applicationSupportDirectory.appending(path: "OpenBLT2-Store-\(environment)")
     }
 
-    private func query(create: Bool) throws -> [String: Any] {
-        let installation: UUID
-        if let data = try? Data(contentsOf: marker),
+    struct LastOwnerState: Codable, Equatable {
+        let account: String
+        let rejected: Bool
+    }
+
+    /// Infer the expected distribution environment for offline cold-launch Keychain lookup.
+    /// Production MAS builds (no embedded provisioning profile or sandbox receipt) never read Sandbox/Xcode grants.
+    static func offlineFallbackEnvironment() -> String? {
+        StoreEnvironmentResolver.offlineFallbackEnvironment()
+    }
+
+    private static var legacyLastOwnerPointerURL: URL {
+        URL.applicationSupportDirectory.appending(path: "OpenBLT2-Store-LastOwner.json")
+    }
+
+    private static func installationID(for environment: String, create: Bool) throws -> UUID {
+        let markerURL = URL.applicationSupportDirectory.appending(path: "OpenBLT2-Store-\(environment)")
+        if let data = try? Data(contentsOf: markerURL),
            let value = UUID(uuidString: String(decoding: data, as: UTF8.self)) {
-            installation = value
-        } else if create {
-            installation = UUID()
-            try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(installation.uuidString.utf8).write(to: marker, options: .atomic)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            var file = marker
-            try? file.setResourceValues(values)
-        } else {
-            throw CocoaError(.fileNoSuchFile)
+            return value
         }
+        guard create else { throw CocoaError(.fileNoSuchFile) }
+        let installation = UUID()
+        try FileManager.default.createDirectory(
+            at: markerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(installation.uuidString.utf8).write(to: markerURL, options: .atomic)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var file = markerURL
+        try? file.setResourceValues(values)
+        return installation
+    }
+
+    private static func lastStateQuery(for environment: String, create: Bool) throws -> [String: Any] {
+        let installation = try installationID(for: environment, create: create)
+        return [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: StoreID.bundle + ".access.v1",
+            kSecAttrAccount as String: "last-owner:\(environment):\(installation.uuidString)",
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: false
+        ]
+    }
+
+    @discardableResult
+    static func saveLastState(_ state: LastOwnerState, for environment: String) -> Bool {
+        try? FileManager.default.removeItem(at: legacyLastOwnerPointerURL)
+        guard StoreID.environments.contains(environment),
+              let q = try? lastStateQuery(for: environment, create: true),
+              let data = try? JSONEncoder().encode(state)
+        else { return false }
+        let attrs = [kSecValueData as String: data] as [String: Any]
+        let status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
+        if status == errSecSuccess { return true }
+        if status == errSecItemNotFound {
+            var insert = q
+            insert[kSecValueData as String] = data
+            insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+        }
+        return false
+    }
+
+    /// Deletes the protected last-owner pointer; if Keychain deletion fails, removes the installation marker
+    /// so stale offline grants become inaccessible on cold launch.
+    @discardableResult
+    static func clearLastState(for environment: String) -> Bool {
+        try? FileManager.default.removeItem(at: legacyLastOwnerPointerURL)
+        var cleared = true
+        if let q = try? lastStateQuery(for: environment, create: false) {
+            let status = SecItemDelete(q as CFDictionary)
+            cleared = (status == errSecSuccess || status == errSecItemNotFound)
+        }
+        if !cleared {
+            let markerURL = URL.applicationSupportDirectory.appending(path: "OpenBLT2-Store-\(environment)")
+            if FileManager.default.fileExists(atPath: markerURL.path) {
+                do {
+                    try FileManager.default.removeItem(at: markerURL)
+                    cleared = true
+                } catch {
+                    cleared = false
+                }
+            }
+        }
+        return cleared
+    }
+
+    static func loadLastValidated(for environment: String? = offlineFallbackEnvironment()) -> (StoreOwner, StoreRecord)? {
+        try? FileManager.default.removeItem(at: legacyLastOwnerPointerURL)
+        guard let environment, StoreID.environments.contains(environment),
+              var q = try? lastStateQuery(for: environment, create: false)
+        else { return nil }
+        q[kSecReturnData as String] = true
+        var data: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &data)
+        guard status == errSecSuccess, let bytes = data as? Data,
+              let state = try? JSONDecoder().decode(LastOwnerState.self, from: bytes),
+              !state.rejected
+        else { return nil }
+        let owner = StoreOwner(environment: environment, account: state.account)
+        if case .found(let record) = owner.loadResult() {
+            return (owner, record)
+        }
+        return nil
+    }
+
+    @discardableResult
+    func rememberAsLastValidated() -> Bool {
+        Self.saveLastState(LastOwnerState(account: account, rejected: false), for: environment)
+    }
+
+    private func query(create: Bool) throws -> [String: Any] {
+        let installation = try Self.installationID(for: environment, create: create)
         return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: StoreID.bundle + ".access.v1",
@@ -44,31 +151,110 @@ struct StoreOwner: Hashable {
         ]
     }
 
-    func load() -> StoreRecord? {
-        guard var q = try? query(create: false) else { return nil }
+    func loadResult() -> LoadResult {
+        guard var q = try? query(create: false) else { return .notFound }
         q[kSecReturnData as String] = true
         var data: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &data) == errSecSuccess,
-              let bytes = data as? Data else { return nil }
-        return try? JSONDecoder().decode(StoreRecord.self, from: bytes)
+        let status = SecItemCopyMatching(q as CFDictionary, &data)
+        if status == errSecItemNotFound { return .notFound }
+        guard status == errSecSuccess, let bytes = data as? Data else {
+            return .failed(status)
+        }
+        guard let decoded = try? JSONDecoder().decode(StoreRecord.self, from: bytes) else {
+            return .failed(errSecDecode)
+        }
+        return .found(decoded)
+    }
+
+    func load() -> StoreRecord? {
+        if case .found(let record) = loadResult() { return record }
+        return nil
     }
 
     func save(_ record: StoreRecord) -> Bool {
         guard let q = try? query(create: true), let data = try? JSONEncoder().encode(record) else { return false }
         let attrs = [kSecValueData as String: data] as [String: Any]
         let status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
-        if status == errSecSuccess { return true }
+        if status == errSecSuccess {
+            rememberAsLastValidated()
+            return true
+        }
         guard status == errSecItemNotFound else { return false }
         var insert = q
         insert[kSecValueData as String] = data
         insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+        if SecItemAdd(insert as CFDictionary, nil) == errSecSuccess {
+            rememberAsLastValidated()
+            return true
+        }
+        return false
     }
 
-    func invalidate() {
+    @discardableResult
+    func invalidate() -> Bool {
         let old = try? query(create: false)
-        try? FileManager.default.removeItem(at: marker)
-        if let old { SecItemDelete(old as CFDictionary) }
+        let oldLastState = try? Self.lastStateQuery(for: environment, create: false)
+        var markerRemoved = true
+        if FileManager.default.fileExists(atPath: marker.path) {
+            do {
+                try FileManager.default.removeItem(at: marker)
+            } catch {
+                markerRemoved = false
+            }
+        }
+        try? FileManager.default.removeItem(at: Self.legacyLastOwnerPointerURL)
+        var keychainCleared = true
+        if let old {
+            let status = SecItemDelete(old as CFDictionary)
+            keychainCleared = (status == errSecSuccess || status == errSecItemNotFound)
+        }
+        if let oldLastState {
+            let status = SecItemDelete(oldLastState as CFDictionary)
+            keychainCleared = keychainCleared && (status == errSecSuccess || status == errSecItemNotFound)
+        }
+        return markerRemoved && keychainCleared
+    }
+}
+
+enum StoreNoticeMessage: Equatable, Sendable {
+    case invalidBundleID
+    case storeTimeout
+    case appReceiptVerificationFailed
+    case reconnectToVerifyReceipt
+    case accountChanged
+    case transactionAccountMismatch
+    case transactionNotActiveYet
+    case cacheCleanupFailed
+    case lastStateSaveFailed
+    case transactionVerificationFailed
+    case purchasePending
+    case transactionIncomplete
+    case purchaseFailed
+    case restoreNotFound
+    case restoreTrialExpired
+    case restoreRevoked
+    case restoreFailed
+
+    var localizedText: String {
+        switch self {
+        case .invalidBundleID: L10n.tr("应用标识不正确，无法验证购买。")
+        case .storeTimeout: L10n.tr("暂时无法连接 App Store，请重新检查或恢复购买。")
+        case .appReceiptVerificationFailed: L10n.tr("未能验证 App Store 凭证，请重试或恢复购买。")
+        case .reconnectToVerifyReceipt: L10n.tr("请联网重新验证 App Store 凭证后恢复购买。")
+        case .accountChanged: L10n.tr("账户发生了变化，请重新检查购买。")
+        case .transactionAccountMismatch: L10n.tr("交易与当前商店账户不匹配，请确认账户后恢复购买。")
+        case .transactionNotActiveYet: L10n.tr("交易尚未生效，请重新检查购买。")
+        case .cacheCleanupFailed: L10n.tr("本地购买缓存清理失败，请重启应用后重新检查购买。")
+        case .lastStateSaveFailed: L10n.tr("本地购买状态保存失败，如离线启动受限请恢复购买。")
+        case .transactionVerificationFailed: L10n.tr("未能验证交易，请恢复购买。")
+        case .purchasePending: L10n.tr("正在等待 Apple 确认，批准后将自动解锁。")
+        case .transactionIncomplete: L10n.tr("交易尚未完成，请稍后恢复购买。")
+        case .purchaseFailed: L10n.tr("购买未完成，请检查 App Store 连接后重试。")
+        case .restoreNotFound: L10n.tr("未找到有效购买，请确认使用了原购买账户。")
+        case .restoreTrialExpired: L10n.tr("未找到永久解锁记录，当前 3 天试用已结束。")
+        case .restoreRevoked: L10n.tr("永久解锁记录已被撤销，如需继续使用请重新购买。")
+        case .restoreFailed: L10n.tr("恢复购买未完成，请检查 App Store 账户后重试。")
+        }
     }
 }
 
@@ -77,11 +263,15 @@ final class StorePurchases: ObservableObject {
     @Published private(set) var access = StoreAccess.checking
     @Published private(set) var products = [String: Product]()
     @Published private(set) var busy = false
-    @Published private(set) var notice: String?
-    @Published private(set) var verificationNotice: String?
+    @Published private(set) var noticeMessage: StoreNoticeMessage?
+    @Published private(set) var verificationNoticeMessage: StoreNoticeMessage?
     @Published private(set) var loading = false
 
+    var notice: String? { noticeMessage?.localizedText }
+    var verificationNotice: String? { verificationNoticeMessage?.localizedText }
+
     private var owner: StoreOwner?
+    private var ownerLoadFailed = false
     private var record = StoreRecord()
     private var started = false
     private var appRejected = false
@@ -94,9 +284,10 @@ final class StorePurchases: ObservableObject {
     private var lastSave = Date.distantPast
 
     var price: String? { products[StoreID.lifetime]?.displayPrice }
-    var canBuy: Bool { !appRejected && access != .checking && access != .lifetime && price != nil }
+    var paymentsRestricted: Bool { !AppStore.canMakePayments }
+    var canBuy: Bool { !paymentsRestricted && !appRejected && access != .checking && access != .lifetime && price != nil }
     var canTry: Bool {
-        !appRejected && access == .locked && products[StoreID.trial]?.price == 0 && price != nil
+        !paymentsRestricted && !appRejected && access == .locked && products[StoreID.trial]?.price == 0 && price != nil
     }
 
     func start() {
@@ -104,7 +295,7 @@ final class StorePurchases: ObservableObject {
         started = true
         guard Bundle.main.bundleIdentifier == StoreID.bundle else {
             access = .locked
-            notice = "应用标识不正确，无法验证购买。"
+            noticeMessage = .invalidBundleID
             return
         }
         Task {
@@ -158,8 +349,17 @@ final class StorePurchases: ObservableObject {
             Task {
                 try? await Task.sleep(for: .seconds(12))
                 guard revision == token, access == .checking else { return }
-                verificationNotice = "暂时无法连接 App Store，请重新检查或恢复购买。"
-                access = .locked
+                if owner == nil && !appRejected,
+                   let (cachedOwner, cachedRecord) = StoreOwner.loadLastValidated() {
+                    owner = cachedOwner
+                    ownerLoadFailed = false
+                    record = cachedRecord
+                    lastSave = Date()
+                    reconcile(forceSave: false)
+                    if access.allowsWork(at: Date()) { return }
+                }
+                verificationNoticeMessage = .storeTimeout
+                if access == .checking { access = .locked }
             }
         }
         let app = try? await AppTransaction.shared
@@ -169,12 +369,12 @@ final class StorePurchases: ObservableObject {
             guard case .verified(let proof) = app,
                   proof.bundleID == StoreID.bundle, proof.revocationDate == nil,
                   StoreID.environments.contains(proof.environment.rawValue) else {
-                rejectApp("未能验证 App Store 凭证，请重试或恢复购买。")
+                rejectApp(.appReceiptVerificationFailed)
                 return
             }
             verifiedOwner = StoreOwner(environment: proof.environment.rawValue, account: proof.appTransactionID)
         } else if appRejected {
-            rejectApp("请联网重新验证 App Store 凭证后恢复购买。")
+            rejectApp(.reconnectToVerifyReceipt)
             return
         }
         var orders = [Transaction]()
@@ -188,24 +388,44 @@ final class StorePurchases: ObservableObject {
         let incoming = pendingTransactions
         pendingTransactions.removeAll()
         // A single verified account must own the whole snapshot.
+        let all = orders + incoming
+        let environments = Set(all.map { $0.environment.rawValue })
+        let accounts = Set(all.map { $0.appTransactionID }.filter { !$0.isEmpty })
         if (verifiedOwner ?? owner)?.account.isEmpty != false {
-            let all = orders + incoming
-            let environments = Set(all.map { $0.environment.rawValue })
-            let accounts = Set(all.map { $0.appTransactionID }.filter { !$0.isEmpty })
             guard environments.count <= 1, accounts.count <= 1 else {
-                rejectApp("账户发生了变化，请重新检查购买。")
+                rejectApp(.accountChanged)
                 return
             }
         }
+        // Promote an anonymous snapshot to the sole verified non-empty account before loading Keychain
+        // so historical anonymous cache can never be merged into a different concrete account.
+        if verifiedOwner == nil, let env = environments.first, accounts.count == 1, let acct = accounts.first {
+            verifiedOwner = StoreOwner(environment: env, account: acct)
+        }
         // No suspension or publication from cache selection through the final
         // merge. A stale expired/refunded state must not discard Finder URLs.
+        var lastStateWarning = false
         if let verifiedOwner {
             appRejected = false
             select(verifiedOwner)
+            // Always record the latest verified owner in protected storage even when locked
+            // so a subsequent offline launch cannot fall back to a previously unlocked account.
+            if !verifiedOwner.rememberAsLastValidated() {
+                if !StoreOwner.clearLastState(for: verifiedOwner.environment) {
+                    lastStateWarning = true
+                }
+            }
+        } else if owner == nil && all.isEmpty && !appRejected,
+                  let (cachedOwner, cachedRecord) = StoreOwner.loadLastValidated() {
+            // Offline cold launch fallback: restricted to the active build's distribution environment.
+            owner = cachedOwner
+            ownerLoadFailed = false
+            record = cachedRecord
+            lastSave = Date()
         }
         // A completed offline snapshot also supersedes the initial timeout.
         // Rejected app proofs and account conflicts returned above.
-        verificationNotice = nil
+        verificationNoticeMessage = lastStateWarning ? .lastStateSaveFailed : nil
         var updated = false
         for tx in orders where accept(tx) { updated = true }
         let accepted = incoming.filter { accept($0) }
@@ -213,27 +433,50 @@ final class StorePurchases: ObservableObject {
         // briefly re-enable a refunded order while processing the same batch.
         reconcile(forceSave: updated || !accepted.isEmpty)
         if accepted.count != incoming.count {
-            notice = "交易与当前商店账户不匹配，请确认账户后恢复购买。"
+            noticeMessage = .transactionAccountMismatch
         } else if !accepted.isEmpty {
-            notice = access == .locked ? "交易尚未生效，请重新检查购买。" : nil
+            noticeMessage = access == .locked ? .transactionNotActiveYet : nil
         }
         for tx in accepted { await tx.finish() }
     }
 
-    private func rejectApp(_ reason: String) {
+    private func rejectApp(_ reason: StoreNoticeMessage) {
         expiryTimer?.cancel()
         pendingTransactions.removeAll()
+        if let env = owner?.environment ?? StoreOwner.offlineFallbackEnvironment() {
+            if !StoreOwner.saveLastState(StoreOwner.LastOwnerState(account: "", rejected: true), for: env) {
+                _ = StoreOwner.clearLastState(for: env)
+            }
+        }
         appRejected = true
         owner = nil
+        ownerLoadFailed = false
         record = StoreRecord()
         access = .locked
-        verificationNotice = reason
+        verificationNoticeMessage = reason
     }
 
     private func select(_ selected: StoreOwner) {
-        guard owner != selected else { return }
+        if owner == selected && !ownerLoadFailed { return }
+        let sameOwner = (owner == selected)
         owner = selected
-        record = selected.load() ?? StoreRecord()
+        switch selected.loadResult() {
+        case .found(let loaded):
+            if sameOwner {
+                var merged = loaded
+                merged.merge(record)
+                record = merged
+            } else {
+                record = loaded
+            }
+            ownerLoadFailed = false
+        case .notFound:
+            if !sameOwner { record = StoreRecord() }
+            ownerLoadFailed = false
+        case .failed:
+            if !sameOwner { record = StoreRecord() }
+            ownerLoadFailed = true
+        }
         lastSave = .distantPast
     }
 
@@ -245,7 +488,9 @@ final class StorePurchases: ObservableObject {
     private func accept(_ tx: Transaction) -> Bool {
         let scope = StoreOwner(environment: tx.environment.rawValue, account: tx.appTransactionID)
         guard !appRejected, valid(tx), owner?.accepts(scope) ?? true else { return false }
-        if owner == nil { select(scope) }
+        if owner == nil {
+            select(scope)
+        }
         record.merge(StoreOrder(product: tx.productID, originalID: tx.originalID,
                                 start: min(tx.originalPurchaseDate, tx.purchaseDate),
                                 signed: tx.signedDate, revoked: tx.revocationDate != nil))
@@ -256,11 +501,22 @@ final class StorePurchases: ObservableObject {
         let now = Date()
         let next = record.access(at: now)
         let changed = next != access
-        if let owner, forceSave || (next != .locked && (changed || now.timeIntervalSince(lastSave) > 60)) {
-            if owner.save(record) {
-                lastSave = now
-            } else if next == .revoked || next == .expired {
-                owner.invalidate()
+        if let owner {
+            if ownerLoadFailed {
+                // Never overwrite an unreadable Keychain item (which could contain a refund tombstone).
+                if next == .revoked || next == .expired {
+                    if !owner.invalidate() {
+                        verificationNoticeMessage = .cacheCleanupFailed
+                    }
+                }
+            } else if forceSave || (next != .locked && (changed || now.timeIntervalSince(lastSave) > 60)) {
+                if owner.save(record) {
+                    lastSave = now
+                } else if next == .revoked || next == .expired {
+                    if !owner.invalidate() {
+                        verificationNoticeMessage = .cacheCleanupFailed
+                    }
+                }
             }
         }
         guard changed else { return }
@@ -285,7 +541,7 @@ final class StorePurchases: ObservableObject {
 
     private func receive(_ result: VerificationResult<Transaction>) async {
         guard case .verified(let tx) = result, valid(tx) else {
-            notice = "未能验证交易，请恢复购买。"
+            noticeMessage = .transactionVerificationFailed
             return
         }
         pendingTransactions.append(tx)
@@ -293,34 +549,44 @@ final class StorePurchases: ObservableObject {
     }
 
     func buy(_ id: String) async {
-        guard !busy, !appRejected, access != .lifetime, access != .checking, let product = products[id],
+        guard !busy, !paymentsRestricted, !appRejected, access != .lifetime, access != .checking,
+              let product = products[id],
               id == StoreID.lifetime || (id == StoreID.trial && canTry) else { return }
         busy = true
-        notice = nil
+        noticeMessage = nil
         defer { busy = false }
         do {
             switch try await product.purchase() {
             case .success(let result): await receive(result)
-            case .pending: notice = "正在等待 Apple 确认，批准后将自动解锁。"
+            case .pending: noticeMessage = .purchasePending
             case .userCancelled: break
-            @unknown default: notice = "交易尚未完成，请稍后恢复购买。"
+            @unknown default: noticeMessage = .transactionIncomplete
             }
         } catch {
-            notice = "购买未完成，请检查 App Store 连接后重试。"
+            noticeMessage = .purchaseFailed
         }
     }
 
     func restore() async {
         guard !busy else { return }
         busy = true
-        notice = nil
+        noticeMessage = nil
         defer { busy = false }
         do {
             try await AppStore.sync()
             await refresh()
-            if access == .locked { notice = "未找到有效购买，请确认使用了原购买账户。" }
+            switch access {
+            case .locked:
+                noticeMessage = .restoreNotFound
+            case .expired:
+                noticeMessage = .restoreTrialExpired
+            case .revoked:
+                noticeMessage = .restoreRevoked
+            default:
+                break
+            }
         } catch {
-            notice = "恢复购买未完成，请检查 App Store 账户后重试。"
+            noticeMessage = .restoreFailed
         }
     }
 }

@@ -3,27 +3,54 @@ import CoreGraphics
 import Foundation
 
 enum DisplayMode: String, CaseIterable, Identifiable, Sendable {
-    case overlay = "叠图"
-    case luminescence = "发光"
-    case cutout = "透明层"
-    case brightfield = "明场"
+    case overlay
+    case luminescence
+    case cutout
+    case brightfield
 
     var id: String { rawValue }
     var requiresBrightfield: Bool { self == .overlay || self == .brightfield }
+
+    var localizedTitle: String {
+        switch self {
+        case .overlay: return L10n.tr("叠图")
+        case .luminescence: return L10n.tr("发光")
+        case .cutout: return L10n.tr("透明层")
+        case .brightfield: return L10n.tr("明场")
+        }
+    }
+
+    /// Concise segment label for compact macOS segmented pickers.
+    var segmentTitle: String {
+        switch self {
+        case .overlay: return L10n.tr("叠图")
+        case .luminescence: return L10n.tr("发光段标签", defaultValue: "发光")
+        case .cutout: return L10n.tr("透明层")
+        case .brightfield: return L10n.tr("明场")
+        }
+    }
 }
 
 enum ColorbarTheme: String, CaseIterable, Identifiable, Sendable {
-    case white = "白底黑字"
-    case black = "黑底白字"
-    case transparent = "透明底"
+    case white
+    case black
+    case transparent
 
     var id: String { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .white: return L10n.tr("白底黑字")
+        case .black: return L10n.tr("黑底白字")
+        case .transparent: return L10n.tr("透明底")
+        }
+    }
 }
 
 enum ROIShape: String, CaseIterable, Identifiable, Sendable {
-    case none = "浏览"
-    case ellipse = "椭圆 ROI"
-    case rectangle = "矩形 ROI"
+    case none
+    case ellipse
+    case rectangle
 
     var id: String { rawValue }
 }
@@ -375,21 +402,114 @@ enum ImageRenderer {
         return String(String(exp).map { map[$0] ?? $0 })
     }
 
-    static func formatTickValue(_ value: Double, scientific: Bool) -> String {
+    private static func scientificRoundedValue(_ value: Double, fractionDigits: Int) -> Double {
+        if abs(value) < 1e-12 { return 0.0 }
+        let sign = value < 0 ? -1.0 : 1.0
+        let mag = abs(value)
+        let digits = max(0, min(fractionDigits, 6))
+        var exp = Int(floor(log10(mag)))
+        let p10 = pow(10.0, Double(digits))
+        var mantissa = (mag / pow(10.0, Double(exp)) * p10).rounded() / p10
+        if mantissa >= 10.0 {
+            exp += 1
+            mantissa = 1.0
+        }
+        return sign * mantissa * pow(10.0, Double(exp))
+    }
+
+    static func formatTickValue(_ value: Double, scientific: Bool, fractionDigits: Int = 1) -> String {
+        let locale = L10n.effectiveLocale()
         if scientific {
-            if value < 1 { return "0" }
-            var exp = Int(floor(log10(value)))
-            var mantissa = value / pow(10.0, Double(exp))
-            if mantissa >= 9.95 {
+            if abs(value) < 1e-12 { return "0" }
+            let sign = value < 0 ? "-" : ""
+            let mag = abs(value)
+            let digits = max(0, min(fractionDigits, 6))
+            var exp = Int(floor(log10(mag)))
+            var mantissa = mag / pow(10.0, Double(exp))
+            let roundThreshold = 10.0 - 0.5 * pow(10.0, Double(-digits))
+            if mantissa >= roundThreshold {
                 exp += 1
-                mantissa = 1
+                mantissa = 1.0
             }
-            return String(format: "%.1f×10%@", mantissa, toSuperscript(exp))
+            return String(format: "%@%.\(digits)f×10%@", locale: locale, sign, mantissa, toSuperscript(exp))
         }
         let rounded = Int(value.rounded())
         let fmt = NumberFormatter()
+        fmt.locale = locale
         fmt.numberStyle = .decimal
         return fmt.string(from: NSNumber(value: rounded)) ?? "\(rounded)"
+    }
+
+    static func tickPositionsAndLabels(
+        lo: Double, hi: Double, useLogScale: Bool, scientific: Bool, requestedTicks: Int
+    ) -> [(frac: Double, label: String)] {
+        let loLogSafe = max(lo, 1.0)
+        let hiLogSafe = max(hi, loLogSafe + 1.0)
+        let logLo = log10(loLogSafe)
+        let logHi = log10(hiLogSafe)
+
+        func valueAt(_ frac: Double) -> Double {
+            if useLogScale {
+                return pow(10.0, logLo + frac * (logHi - logLo))
+            }
+            return lo + frac * (hi - lo)
+        }
+
+        let maxTicks = max(requestedTicks, 2)
+        let effectiveMaxTicks: Int
+        if !useLogScale && !scientific {
+            let intSpan = max(1, Int((hi - lo).rounded()))
+            effectiveMaxTicks = max(2, min(maxTicks, intSpan + 1))
+        } else {
+            effectiveMaxTicks = maxTicks
+        }
+
+        let fracs = (0..<effectiveMaxTicks).map { Double($0) / Double(effectiveMaxTicks - 1) }
+        let values = fracs.map(valueAt)
+
+        if scientific {
+            func isScientificallyAccurate(_ vals: [Double], digits: Int) -> Bool {
+                guard vals.count >= 2 else { return true }
+                var minGap = Double.greatestFiniteMagnitude
+                for i in 1..<vals.count {
+                    minGap = min(minGap, abs(vals[i] - vals[i - 1]))
+                }
+                let maxAllowedError = max(1e-9, minGap * 0.15)
+                for v in vals {
+                    let approx = scientificRoundedValue(v, fractionDigits: digits)
+                    if abs(approx - v) > maxAllowedError {
+                        return false
+                    }
+                }
+                return true
+            }
+
+            for digits in 1...4 {
+                let labels = values.map { formatTickValue($0, scientific: true, fractionDigits: digits) }
+                if Set(labels).count == labels.count && isScientificallyAccurate(values, digits: digits) {
+                    return Array(zip(fracs, labels))
+                }
+            }
+            // Narrow range: show accurate endpoints whose scientific rounding faithfully reflects the real span.
+            let endpointValues = [valueAt(0.0), valueAt(1.0)]
+            for digits in 1...5 {
+                let labels = endpointValues.map { formatTickValue($0, scientific: true, fractionDigits: digits) }
+                if labels[0] != labels[1] && isScientificallyAccurate(endpointValues, digits: digits) {
+                    return [(0.0, labels[0]), (1.0, labels[1])]
+                }
+            }
+            let fallback = endpointValues.map { formatTickValue($0, scientific: false) }
+            return [(0.0, fallback[0]), (1.0, fallback[1])]
+        }
+
+        let labels = values.map { formatTickValue($0, scientific: false) }
+        if Set(labels).count == labels.count {
+            return Array(zip(fracs, labels))
+        }
+        return [
+            (0.0, formatTickValue(valueAt(0.0), scientific: false)),
+            (1.0, formatTickValue(valueAt(1.0), scientific: false)),
+        ]
     }
 
     /// Build an exact pixel-buffer sRGB gradient CGImage from `lut256`
@@ -522,15 +642,17 @@ enum ImageRenderer {
             .foregroundColor: textColor,
         ]
         let tickLen: CGFloat = w * 0.05
-        let loLogSafe = max(lo, 1.0)
-        let hiLogSafe = max(hi, loLogSafe + 1.0)
-        let logLo = log10(loLogSafe)
-        let logHi = log10(hiLogSafe)
-
-        let nTicks = max(tickCount, 2)
-        for i in 0..<nTicks {
-            let frac = Double(i) / Double(nTicks - 1)
-            let y = padBottom + CGFloat(frac) * barHeight
+        let ticks = tickPositionsAndLabels(
+            lo: lo,
+            hi: hi,
+            useLogScale: settings.useLogScale,
+            scientific: settings.scientificNotation,
+            requestedTicks: tickCount
+        )
+        let labelX = barLeft + barWidth + tickLen + w * 0.04
+        let maxLabelW = max(24, w - labelX - 4)
+        for tick in ticks {
+            let y = padBottom + CGFloat(tick.frac) * barHeight
 
             ctx.setStrokeColor(strokeColor)
             ctx.setLineWidth(max(1.5, w * 0.007))
@@ -538,14 +660,18 @@ enum ImageRenderer {
             ctx.addLine(to: CGPoint(x: barLeft + barWidth + tickLen, y: y))
             ctx.strokePath()
 
-            let val: Double =
-                settings.useLogScale
-                ? pow(10.0, logLo + frac * (logHi - logLo))
-                : lo + frac * (hi - lo)
-            let label = formatTickValue(val, scientific: settings.scientificNotation)
-            let attrStr = NSAttributedString(string: label, attributes: tickAttrs)
-            let sz = attrStr.size()
-            let labelX = barLeft + barWidth + tickLen + w * 0.04
+            var chosenFontSize = tickFontSize
+            var attrStr = NSAttributedString(string: tick.label, attributes: tickAttrs)
+            var sz = attrStr.size()
+            if sz.width > maxLabelW, sz.width > 0 {
+                chosenFontSize = max(10.0, floor(tickFontSize * (maxLabelW / sz.width)))
+                let fittedAttrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: chosenFontSize, weight: .medium),
+                    .foregroundColor: textColor,
+                ]
+                attrStr = NSAttributedString(string: tick.label, attributes: fittedAttrs)
+                sz = attrStr.size()
+            }
             let labelY = y - sz.height * 0.5
             attrStr.draw(at: NSPoint(x: labelX, y: labelY))
         }
@@ -618,8 +744,11 @@ enum ImageRenderer {
         let gridW = cols * cellW + (cols - 1) * gap
         let gridH = rows * (cellH + titleH) + (rows - 1) * gap
         let barW = settings.displayMode == .brightfield ? 0 : max(210, Int(Double(cellW) * 0.42))
-        let totalW = margin * 2 + gridW + gap + barW
-        let totalH = margin * 2 + gridH
+        let barGap = barW > 0 ? gap : 0
+        let minBarHeight = barW > 0 ? 260 : 0
+        let contentH = max(gridH, minBarHeight)
+        let totalW = margin * 2 + gridW + barGap + barW
+        let totalH = margin * 2 + contentH
         guard totalW * totalH <= 80_000_000 else { return nil }
 
         guard
@@ -659,13 +788,14 @@ enum ImageRenderer {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
 
+        let gridTopOffset = margin + (contentH - gridH) / 2
         defer { NSGraphicsContext.restoreGraphicsState() }
         for (index, sample) in samples.enumerated() {
             guard let tile = renderSample(sample, settings: effectiveSettings) else { return nil }
             let r = index / cols
             let c = index % cols
             let cellX = margin + c * (cellW + gap)
-            let rowTopFromTop = margin + r * (cellH + titleH + gap)
+            let rowTopFromTop = gridTopOffset + r * (cellH + titleH + gap)
             let cellBottomY = totalH - rowTopFromTop - titleH - cellH
 
             // Aspect-fit each tile cleanly inside (cellW, cellH) without stretching
@@ -696,17 +826,46 @@ enum ImageRenderer {
         }
         guard barW > 0 else { return ctx.makeImage() }
 
-        let barHeight = min(gridH, max(cellH, Int(Double(gridH) * 0.85)))
+        let barHeight = min(contentH, max(minBarHeight, max(cellH, Int(Double(contentH) * 0.85))))
         let (lo, hi) = effectiveSettings.effectiveRange(for: samples[0])
         guard let barImg = renderColorbar(lo: lo, hi: hi, settings: effectiveSettings, width: barW, height: barHeight)
         else {
             return nil
         }
-        let barX = margin + gridW + gap
-        let barY = margin + (gridH - barHeight) / 2
+        let barX = margin + gridW + barGap
+        let barY = margin + (contentH - barHeight) / 2
         ctx.draw(barImg, in: CGRect(x: barX, y: barY, width: barW, height: barHeight))
 
         return ctx.makeImage()
+    }
+
+    /// O(1) geometric check matching `computeROIStats != nil` without reading any pixel buffer.
+    static func roiHasAnySampledPixel(width: Int, height: Int, roi: ROIRegion) -> Bool {
+        guard roi.shape != .none, width > 0, height > 0 else { return false }
+        let rect = roi.pixelRect.standardized
+        let minX = max(0.0, min(Double(rect.minX), Double(width)))
+        let maxX = max(0.0, min(Double(rect.maxX), Double(width)))
+        let minY = max(0.0, min(Double(rect.minY), Double(height)))
+        let maxY = max(0.0, min(Double(rect.maxY), Double(height)))
+        guard maxX > minX, maxY > minY else { return false }
+
+        let xStart = max(0, Int(ceil(minX - 0.5)))
+        let xEnd = min(width, Int(ceil(maxX - 0.5)))
+        let yStart = max(0, Int(ceil(minY - 0.5)))
+        let yEnd = min(height, Int(ceil(maxY - 0.5)))
+        guard xEnd > xStart, yEnd > yStart else { return false }
+        if roi.shape != .ellipse { return true }
+
+        // Separable convex quadratic attains its minimum on the integer grid at the pixel center closest to (cx, cy).
+        let cx = Double(rect.midX)
+        let cy = Double(rect.midY)
+        let ax = max(Double(rect.width) * 0.5, 1e-6)
+        let ay = max(Double(rect.height) * 0.5, 1e-6)
+        let bestX = min(max(Int((cx - 0.5).rounded()), xStart), xEnd - 1)
+        let bestY = min(max(Int((cy - 0.5).rounded()), yStart), yEnd - 1)
+        let dx = (Double(bestX) + 0.5 - cx) / ax
+        let dy = (Double(bestY) + 0.5 - cy) / ay
+        return dx * dx + dy * dy <= 1.0
     }
 
     /// Exact pixel-center quantitative ROI statistics on raw 16-bit luminescence counts (half-open bounds)

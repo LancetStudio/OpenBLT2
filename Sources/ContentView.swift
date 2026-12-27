@@ -14,7 +14,7 @@ struct ContentView: View {
                 HSplitView {
                     if state.sidebarVisible {
                         SidebarView(state: state)
-                            .frame(minWidth: 180, idealWidth: 228, maxWidth: 420)
+                            .frame(minWidth: 204, idealWidth: 224, maxWidth: 320)
                             .disabled(state.isCropping)
                     }
                     Group {
@@ -24,10 +24,11 @@ struct ContentView: View {
                             CenterWorkspaceView(state: state)
                         }
                     }
-                    .frame(minWidth: 465, idealWidth: 680)
+                    .frame(minWidth: 490, idealWidth: 720)
+                    .layoutPriority(1)
                     if state.inspectorVisible {
                         InspectorView(state: state)
-                            .frame(minWidth: 280, idealWidth: 316, maxWidth: 500)
+                            .frame(minWidth: 280, idealWidth: 310, maxWidth: 420)
                     }
                 }
             }
@@ -35,162 +36,142 @@ struct ContentView: View {
         .navigationTitle(
             state.samples.isEmpty
                 ? "OpenBLT2"
-                : (state.viewMode == .grid ? "拼图" : state.activeSample?.displayName ?? "OpenBLT2")
+                : (state.viewMode == .grid ? L10n.tr("拼图") : state.activeSample?.displayName ?? "OpenBLT2")
         )
         .navigationSubtitle(
-            state.samples.isEmpty ? "" : "已选 \(state.selectedSamples.count) / \(state.samples.count)"
+            state.samples.isEmpty ? "" : L10n.fmt("已选 %lld / %lld", state.selectedSamples.count, state.samples.count)
         )
         .toolbar(id: "WorkspaceToolbar") {
-            ToolbarItem(id: "samples") {
-                Button {
-                    state.sidebarVisible.toggle()
-                } label: {
-                    Label("样本列表", systemImage: "sidebar.left")
-                }
-                .disabled(state.samples.isEmpty || state.isCropping)
-                .help("显示或隐藏样本列表 (⌃⌘S)")
-            }
-            ToolbarItem(id: "open") {
-                Button {
-                    state.presentOpenPanel()
-                } label: {
-                    Label("添加样本", systemImage: "folder.badge.plus")
-                }
-                .disabled(state.isCropping)
-                .help("添加样本或文件夹 (⌘O)")
-            }
-            if #available(macOS 26.0, *) {
-                ToolbarSpacer(.flexible)
-            }
             ToolbarItem(id: "viewMode") {
-                Picker("视图", selection: $state.viewMode) {
-                    ForEach(WorkspaceViewMode.allCases) { m in Text(m.rawValue).tag(m) }
+                Picker(L10n.tr("视图"), selection: $state.viewMode) {
+                    ForEach(WorkspaceViewMode.allCases) { m in Text(m.localizedTitle).tag(m) }
                 }
                 .pickerStyle(.segmented)
                 .disabled(state.samples.isEmpty || state.isCropping)
-                .help("切换单图或拼图视图 (⌘1 / ⌘2)")
+                .help(L10n.tr("切换单图或拼图视图 (⌘1 / ⌘2)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "displayMode") {
-                Picker("显示模式", selection: $state.displayMode) {
+                Picker(L10n.tr("显示模式"), selection: $state.displayMode) {
                     ForEach(DisplayMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
+                        Text(mode.segmentTitle).tag(mode)
                             .disabled(mode.requiresBrightfield && !state.canDisplayBrightfield)
                     }
                 }
                 .pickerStyle(.segmented)
                 .disabled(state.samples.isEmpty || state.isCropping)
-                .help("切换显示模式")
+                .help(L10n.tr("切换显示模式"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "crop") {
                 Button {
                     state.beginCrop()
                 } label: {
-                    Label("调整裁切", systemImage: "crop")
+                    Label(L10n.tr("调整裁切"), systemImage: "crop")
                 }
                 .disabled(state.activeSample == nil || state.isCropping)
-                .help("调整裁切 (⇧⌘K)")
+                .help(L10n.tr("调整裁切 (⇧⌘K)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "roi") {
                 Button {
                     state.openROIMeasurement()
                 } label: {
-                    Label("ROI 定量", systemImage: "scope")
+                    Label(L10n.tr("ROI 定量"), systemImage: "scope")
                 }
                 .disabled(state.activeSample == nil || state.isCropping)
-                .help("打开 ROI 定量测量面板 (⇧⌘R)")
+                .help(L10n.tr("打开 ROI 定量测量面板 (⇧⌘R)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "undo") {
                 Button {
                     state.undo()
                 } label: {
-                    Label("撤销", systemImage: "arrow.uturn.backward")
+                    Label(L10n.tr("撤销"), systemImage: "arrow.uturn.backward")
                 }
                 .disabled(!state.canUndo || state.isCropping)
-                .help("撤销 (⌘Z)")
+                .help(L10n.tr("撤销 (⌘Z)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "redo") {
                 Button {
                     state.redo()
                 } label: {
-                    Label("重做", systemImage: "arrow.uturn.forward")
+                    Label(L10n.tr("重做"), systemImage: "arrow.uturn.forward")
                 }
                 .disabled(!state.canRedo || state.isCropping)
-                .help("重做 (⇧⌘Z)")
+                .help(L10n.tr("重做 (⇧⌘Z)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "zoomOut") {
                 Button {
                     state.zoomOut()
                 } label: {
-                    Label("缩小", systemImage: "minus.magnifyingglass")
+                    Label(L10n.tr("缩小"), systemImage: "minus.magnifyingglass")
                 }
                 .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale <= 0.5)
-                .help("缩小 (⌘-)")
+                .help(L10n.tr("缩小 (⌘-)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "zoomReset") {
                 Button {
                     state.resetZoom()
                 } label: {
-                    Label("适应窗口", systemImage: "1.magnifyingglass")
+                    Label(L10n.tr("适应窗口"), systemImage: "1.magnifyingglass")
                 }
                 .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping)
-                .help("适应窗口 (⌘0)")
+                .help(L10n.tr("适应窗口 (⌘0)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "zoomIn") {
                 Button {
                     state.zoomIn()
                 } label: {
-                    Label("放大", systemImage: "plus.magnifyingglass")
+                    Label(L10n.tr("放大"), systemImage: "plus.magnifyingglass")
                 }
                 .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale >= 4)
-                .help("放大 (⌘+)")
+                .help(L10n.tr("放大 (⌘+)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "exportCurrent") {
+                let hasBF = state.activeSample?.brightfield != nil
                 Button {
                     state.exportCompositeWithScale()
                 } label: {
-                    Label("导出组合图", systemImage: "photo")
+                    Label(L10n.tr("导出组合图"), systemImage: "photo")
                 }
                 .disabled(state.activeSample == nil || state.isCropping)
-                .help("导出组合图：明场 + 发光 + 标尺 (⌘E)")
+                .help(hasBF ? L10n.tr("导出组合图：明场 + 发光 + 标尺 (⌘E)") : L10n.tr("导出组合图：发光 + 标尺 (⌘E)"))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "exportGrid") {
                 Button {
                     state.exportFigureGridNow()
                 } label: {
-                    Label("导出拼图", systemImage: "square.grid.2x2")
+                    Label(L10n.tr("导出拼图"), systemImage: "square.grid.2x2")
                 }
                 .disabled(state.selectedSamples.isEmpty || state.isCropping || !state.effectiveUseUnifiedScale ||
                     (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
-                .help("导出多样本拼图 (\(state.exportImageFormat.rawValue))")
+                .help(L10n.fmt("导出多样本拼图 (%@)", state.exportImageFormat.rawValue))
             }
             .defaultCustomization(.hidden)
             ToolbarItem(id: "export") {
                 Button {
                     state.showBatchOptions()
                 } label: {
-                    Label("批量导出", systemImage: "square.and.arrow.up")
+                    Label(L10n.tr("批量导出"), systemImage: "square.and.arrow.up")
                 }
                 .disabled(state.isCropping || state.selectedSamples.isEmpty)
-                .help("批量导出 (⇧⌘E)")
+                .help(L10n.tr("批量导出 (⇧⌘E)"))
             }
             ToolbarItem(id: "inspector") {
                 Button {
                     state.inspectorVisible.toggle()
                 } label: {
-                    Label("检查器", systemImage: "sidebar.right")
+                    Label(L10n.tr("检查器"), systemImage: "sidebar.right")
                 }
                 .disabled(state.samples.isEmpty || state.isCropping)
-                .help("显示或隐藏检查器 (⌥⌘I)")
+                .help(L10n.tr("显示或隐藏检查器 (⌥⌘I)"))
             }
         }
         .disabled(state.isBusy)
@@ -217,11 +198,11 @@ struct ContentView: View {
                             ProgressView()
                                 .controlSize(.small)
                         }
-                        Text(state.busyLabel.isEmpty ? "处理中…" : state.busyLabel)
+                        Text(state.busyLabel.isEmpty ? L10n.tr("处理中…") : state.busyLabel)
                             .font(.callout.weight(.medium))
                             .monospacedDigit()
                         if state.canCancelBusy {
-                            Button("取消") {
+                            Button(L10n.tr("取消")) {
                                 state.cancelBusyOperation()
                             }
                             .buttonStyle(.bordered)
@@ -252,15 +233,18 @@ struct ContentView: View {
             state.scheduleGridRender(debounceMs: 45)
         }
         .onChange(of: state.displaySettings.colorbarKey) { _, _ in
-            state.scheduleColorbarRender()
+            state.scheduleColorbarRender(debounceMs: 12)
         }
-        .onChange(of: state.displayMode) { _, _ in state.scheduleColorbarRender() }
+        .onChange(of: state.displayMode) { _, _ in state.scheduleColorbarRender(debounceMs: 0) }
         .onChange(of: state.activeSampleID) { _, _ in
             state.scheduleSingleRender(debounceMs: 0)
-            state.scheduleColorbarRender()
+            state.scheduleColorbarRender(debounceMs: 0)
         }
-        .onChange(of: state.viewMode) { _, _ in
-            state.scheduleColorbarRender()
+        .onChange(of: state.viewMode) { _, newMode in
+            if newMode == .single {
+                state.scheduleSingleRender(debounceMs: 0)
+            }
+            state.scheduleColorbarRender(debounceMs: 0)
             state.scheduleGridRender(debounceMs: 0)
         }
         .sheet(isPresented: $state.showBatchExportSheet) {
@@ -273,7 +257,7 @@ struct ContentView: View {
                 set: { if !$0 { state.errorMessage = nil } }
             )
         ) {
-            Button("确定", role: .cancel) { state.errorMessage = nil }
+            Button(L10n.tr("确定"), role: .cancel) { state.errorMessage = nil }
         } message: {
             Text(state.errorMessage ?? "")
         }
@@ -300,50 +284,52 @@ struct SidebarView: View {
         VStack(spacing: 16) {
             VStack(spacing: 12) {
                 HStack {
-                    Text("样本").font(.headline)
+                    Text(L10n.tr("样本")).font(.headline)
                     Text("\(state.selectedSampleIDs.count)/\(state.samples.count)")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .accessibilityLabel("已选 \(state.selectedSampleIDs.count) 个，共 \(state.samples.count) 个")
+                        .accessibilityLabel(L10n.fmt("已选 %lld 个，共 %lld 个", state.selectedSampleIDs.count, state.samples.count))
                     Spacer(minLength: 4)
                     if state.samples.count > 1 {
                         Menu {
-                            Button("按名称排序") { state.sortSamplesByName() }
-                            Button("按峰值从高到低排序") { state.sortSamplesByPeak() }
+                            Button(L10n.tr("按名称排序")) { state.sortSamplesByName() }
+                            Button(L10n.tr("按峰值从高到低排序")) { state.sortSamplesByPeak() }
                             Divider()
-                            Button("反转当前顺序") { state.reverseSamplesOrder() }
+                            Button(L10n.tr("反转当前顺序")) { state.reverseSamplesOrder() }
                         } label: {
                             Image(systemName: "arrow.up.arrow.down")
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
-                        .accessibilityLabel("排序样本")
-                        .help("排序样本（也可在列表中直接上下拖动调整顺序）")
+                        .accessibilityLabel(L10n.tr("排序样本"))
+                        .help(L10n.tr("排序样本（也可在列表中直接上下拖动调整顺序）"))
                     }
                     Button {
                         state.presentOpenPanel()
                     } label: {
-                        Label("添加样本", systemImage: "plus")
+                        Label(L10n.tr("添加样本"), systemImage: "plus")
                             .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.circle)
-                    .help("添加 BLT2、16 位原始 TIFF 或实验文件夹 (⌘O)")
+                    .help(L10n.tr("添加 BLT2、16 位原始 TIFF 或实验文件夹 (⌘O)"))
                 }
                 HStack(spacing: 8) {
-                    CapsuleAction(state.selectedSampleIDs.count == state.samples.count ? "取消全选" : "全选") {
+                    CapsuleAction(state.selectedSampleIDs.count == state.samples.count ? L10n.tr("取消全选") : L10n.tr("全选")) {
                         state.toggleSelectAll()
                     }
+                    .layoutPriority(1)
                     Button(role: .destructive) {
                         confirmClearAll = true
                     } label: {
-                        Text("清空")
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity)
+                        Text(L10n.tr("清空"))
+                            .foregroundStyle((state.isCropping || state.isBusy) ? Color.secondary : Color.red)
+                            .padding(.horizontal, 6)
                     }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
-                    .help("从工作区移除全部样本，保留原文件")
+                    .fixedSize()
+                    .help(L10n.tr("从工作区移除全部样本，保留原文件"))
                 }
             }
             .padding(14)
@@ -364,6 +350,7 @@ struct SidebarView: View {
                             } else {
                                 state.selectedSampleIDs.insert(sample.id)
                             }
+                            state.scheduleColorbarRender(debounceMs: 0)
                             state.scheduleGridRender(debounceMs: 0)
                         },
                         onMoveUp: { state.moveSample(sample.id, delta: -1) },
@@ -388,13 +375,13 @@ struct SidebarView: View {
         }
         .padding(12)
         .background(.background)
-        .alert("从工作区移除全部 \(state.samples.count) 个样本？", isPresented: $confirmClearAll) {
-            Button("取消", role: .cancel) {}
-            Button("清空工作区", role: .destructive) {
+        .alert(L10n.fmt("从工作区移除全部 %lld 个样本？", state.samples.count), isPresented: $confirmClearAll) {
+            Button(L10n.tr("取消"), role: .cancel) {}
+            Button(L10n.tr("清空工作区"), role: .destructive) {
                 state.clearAllSamples()
             }
         } message: {
-            Text("原文件将保留，当前 ROI 和裁切设置将清除。")
+            Text(L10n.tr("原文件将保留，当前 ROI 和裁切设置将清除。"))
         }
     }
 }
@@ -417,7 +404,7 @@ struct SampleRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Toggle("选择 \(sample.displayName) 用于拼图和导出", isOn: Binding(
+            Toggle(L10n.fmt("选择 %@ 用于拼图和导出", sample.displayName), isOn: Binding(
                 get: { isChecked },
                 set: { if $0 != isChecked { onToggleCheck() } }
             ))
@@ -442,7 +429,7 @@ struct SampleRow: View {
                         .foregroundStyle(.secondary)
                         .fixedSize()
                 }
-                let peak = "峰值 \(sample.lumActualMax.formatted())"
+                let peak = L10n.fmt("峰值 %@", sample.lumActualMax.formatted())
                 let exposure = sample.exposureMs == nil ? "" : " · \(sample.formattedExposure)"
                 Text(peak + exposure)
                     .font(.footnote.monospacedDigit())
@@ -453,23 +440,23 @@ struct SampleRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 6)
             .contentShape(Rectangle())
-            .help(canReorder ? "\(sample.url.lastPathComponent)（可上下拖动调整顺序）" : sample.url.lastPathComponent)
+            .help(canReorder ? L10n.fmt("%@（可上下拖动调整顺序）", sample.url.lastPathComponent) : sample.url.lastPathComponent)
         }
         .padding(.horizontal, 6)
         .onHover { isHovered = $0 }
-        .accessibilityAction(named: "上移一位") { if canMoveUp { onMoveUp() } }
-        .accessibilityAction(named: "下移一位") { if canMoveDown { onMoveDown() } }
+        .accessibilityAction(named: L10n.tr("上移一位")) { if canMoveUp { onMoveUp() } }
+        .accessibilityAction(named: L10n.tr("下移一位")) { if canMoveDown { onMoveDown() } }
         .contextMenu {
             if canReorder {
-                Button("上移一位", action: onMoveUp).disabled(!canMoveUp)
-                Button("下移一位", action: onMoveDown).disabled(!canMoveDown)
-                Button("移到顶部", action: onMoveTop).disabled(!canMoveUp)
-                Button("移到底部", action: onMoveBottom).disabled(!canMoveDown)
+                Button(L10n.tr("上移一位"), action: onMoveUp).disabled(!canMoveUp)
+                Button(L10n.tr("下移一位"), action: onMoveDown).disabled(!canMoveDown)
+                Button(L10n.tr("移到顶部"), action: onMoveTop).disabled(!canMoveUp)
+                Button(L10n.tr("移到底部"), action: onMoveBottom).disabled(!canMoveDown)
                 Divider()
             }
-            Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([sample.url]) }
+            Button(L10n.tr("在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([sample.url]) }
             Divider()
-            Button("从列表移除", role: .destructive, action: onRemove)
+            Button(L10n.tr("从列表移除"), role: .destructive, action: onRemove)
         }
     }
 }
@@ -481,24 +468,24 @@ struct CenterWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker("视图", selection: $state.viewMode) {
-                    ForEach(WorkspaceViewMode.allCases) { m in Text(m.rawValue).tag(m) }
+                Picker(L10n.tr("视图"), selection: $state.viewMode) {
+                    ForEach(WorkspaceViewMode.allCases) { m in Text(m.localizedTitle).tag(m) }
                 }
-                .fixedSize()
-                Spacer(minLength: 0)
-                Picker("显示", selection: $state.displayMode) {
+                .frame(maxWidth: 140)
+                Spacer(minLength: 8)
+                Picker(L10n.tr("显示模式"), selection: $state.displayMode) {
                     ForEach(DisplayMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
+                        Text(mode.segmentTitle).tag(mode)
                             .disabled(mode.requiresBrightfield && !state.canDisplayBrightfield)
                     }
                 }
-                .fixedSize()
-                .help(state.canDisplayBrightfield ? "切换显示模式" : "缺少明场时仅可查看发光图或透明层")
+                .frame(maxWidth: 360)
+                .help(state.canDisplayBrightfield ? L10n.tr("切换显示模式") : L10n.tr("缺少明场时仅可查看发光图或透明层"))
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .controlSize(.large)
-            .frame(minHeight: 56)
+            .controlSize(.regular)
+            .frame(minHeight: 50)
 
             if state.viewMode == .single {
                 SingleViewerPane(state: state)
@@ -511,8 +498,8 @@ struct CenterWorkspaceView: View {
                             .contentShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .disabled(state.zoomScale <= 0.5)
-                    .accessibilityLabel("缩小")
-                    .help("缩小 (⌘-)")
+                    .accessibilityLabel(L10n.tr("缩小"))
+                    .help(L10n.tr("缩小 (⌘-)"))
 
                     Button("\(Int(state.zoomScale * 100))%") {
                         state.resetZoom()
@@ -521,8 +508,8 @@ struct CenterWorkspaceView: View {
                     .fixedSize()
                     .frame(minWidth: 44, minHeight: 26)
                     .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel("适应窗口，当前 \(Int(state.zoomScale * 100))%")
-                    .help("适应窗口 (⌘0)")
+                    .accessibilityLabel(L10n.fmt("适应窗口，当前 %lld%%", Int(state.zoomScale * 100)))
+                    .help(L10n.tr("适应窗口 (⌘0)"))
 
                     Button {
                         state.zoomIn()
@@ -532,8 +519,8 @@ struct CenterWorkspaceView: View {
                             .contentShape(RoundedRectangle(cornerRadius: 6))
                     }
                     .disabled(state.zoomScale >= 4)
-                    .accessibilityLabel("放大")
-                    .help("放大 (⌘+)")
+                    .accessibilityLabel(L10n.tr("放大"))
+                    .help(L10n.tr("放大 (⌘+)"))
                 }
                 .buttonStyle(.borderless)
                 .padding(.horizontal, 10).padding(.vertical, 4)
@@ -554,18 +541,18 @@ struct EmptyCanvasView: View {
 
     var body: some View {
         VStack(spacing: 24) {
-            BrandHeader(subtitle: "查看发光信号与明场叠图，调整色标并测量 ROI。")
+            BrandHeader(subtitle: L10n.tr("查看发光信号与明场叠图，调整色标并测量 ROI。"))
             VStack(spacing: 12) {
                 HStack(spacing: 12) {
-                    CapsuleAction("打开文件…", systemImage: "doc.badge.plus", primary: true) {
+                    CapsuleAction(L10n.tr("打开文件…"), systemImage: "doc.badge.plus", primary: true) {
                         state.presentOpenPanel()
                     }
-                    CapsuleAction("打开文件夹…", systemImage: "folder") {
+                    CapsuleAction(L10n.tr("打开文件夹…"), systemImage: "folder") {
                         state.presentOpenPanel(foldersOnly: true)
                     }
                 }
                 .controlSize(.large)
-                Text(state.statusBanner ?? "也可拖入 BLT2、16 位原始 TIFF 或实验文件夹")
+                Text(state.statusBanner ?? L10n.tr("也可拖入 BLT2、16 位原始 TIFF 或实验文件夹"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -676,6 +663,9 @@ struct SingleViewerPane: View {
                                     pinchBaseZoom = nil
                                 }
                         )
+                    } else if state.activeSample != nil {
+                        ProgressView()
+                            .controlSize(.small)
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -821,8 +811,9 @@ private struct PreviewScale: View {
             let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
             VStack(spacing: 6) {
                 if state.viewMode == .grid {
-                    Text("全组统一标尺").font(.footnote.weight(.semibold))
+                    Text(L10n.tr("全组统一标尺")).font(.footnote.weight(.semibold))
                         .foregroundStyle(black ? .white : .black)
+                        .multilineTextAlignment(.center)
                 }
                 Image(decorative: image, scale: 1.0)
                     .resizable()
@@ -872,7 +863,7 @@ struct GridViewerPane: View {
         HStack(spacing: 0) {
             if targets.isEmpty {
                 VStack {
-                    Text("请在左侧勾选至少 1 个样本进入拼图视图")
+                    Text(L10n.tr("请在左侧勾选至少 1 个样本进入拼图视图"))
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -900,8 +891,8 @@ struct GridViewerPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(white: scheme == .dark ? 0.10 : 0.94))
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                PreviewScale(state: state)
             }
-            PreviewScale(state: state)
         }
     }
 }
@@ -962,11 +953,11 @@ private struct GridSampleTile: View {
             return .handled
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(sample.displayName)，峰值 \(sample.lumActualMax.formatted())")
-        .accessibilityHint("点击选中，回车或双击在单图中打开")
+        .accessibilityLabel(L10n.fmt("%@，峰值 %@", sample.displayName, sample.lumActualMax.formatted()))
+        .accessibilityHint(L10n.tr("点击选中，回车或双击在单图中打开"))
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { onSelect() }
-        .accessibilityAction(named: "在单图中打开") { onOpenSingle() }
+        .accessibilityAction(named: L10n.tr("在单图中打开")) { onOpenSingle() }
     }
 }
 
@@ -975,7 +966,7 @@ private struct HoverReadoutView: View {
 
     var body: some View {
         if let h = hover.readout {
-            Text("(\(h.x), \(h.y)) 发光计数 \(h.raw)")
+            Text(L10n.fmt("(%lld, %lld) 发光计数 %lld", h.x, h.y, Int(h.raw)))
                 .fixedSize()
                 .layoutPriority(1)
         }
@@ -1004,16 +995,16 @@ struct StatusFooterView: View {
                         .lineLimit(1)
                         .help(sample.metadataSummary)
                 } else {
-                    Text("就绪").foregroundStyle(.secondary)
+                    Text(L10n.tr("就绪")).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 if state.hasMixedExposuresInSelection && state.selectedSamples.count > 1 {
-                    warning(state.selectedSamples.contains { $0.exposureMs == nil } ? "曝光信息不全" : "曝光时长不一")
-                        .help("已选样本的曝光时间不同或信息不全。比较原始计数时请结合曝光时间解读。")
+                    warning(state.selectedSamples.contains { $0.exposureMs == nil } ? L10n.tr("曝光信息不全") : L10n.tr("曝光时长不一"))
+                        .help(L10n.tr("已选样本的曝光时间不同或信息不全。比较原始计数时请结合曝光时间解读。"))
                 }
                 if state.isClipped {
-                    warning("超出上限")
-                        .help("有像素超出显示上限，原始计数保持不变。")
+                    warning(L10n.tr("超出上限"))
+                        .help(L10n.tr("有像素超出显示上限，原始计数保持不变。"))
                 }
                 HoverReadoutView(hover: state.hover)
             }
@@ -1082,17 +1073,17 @@ struct InspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("检查器", selection: $state.inspectorTab) {
+            Picker(L10n.tr("检查器"), selection: $state.inspectorTab) {
                 ForEach(InspectorTab.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(item.localizedTitle).tag(item)
                 }
             }
             .disabled(state.isCropping)
             .labelsHidden()
             .pickerStyle(.segmented)
-            .controlSize(.large)
+            .controlSize(.regular)
             .padding(.horizontal, 12)
-            .frame(minHeight: 56)
+            .frame(minHeight: 50)
 
             ScrollView {
                 VStack(spacing: 16) {
@@ -1127,57 +1118,67 @@ struct InspectorView: View {
     }
 
     private var roiToolCard: some View {
-        WorkspaceCard("ROI 定量选区") {
+        WorkspaceCard(L10n.tr("ROI 定量选区")) {
             if state.viewMode != .single {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("请在单图视图下绘制或移动 ROI 选区。")
+                    Text(L10n.tr("请在单图视图下绘制或移动 ROI 选区。"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    CapsuleAction("切换到单图视图") {
+                    CapsuleAction(L10n.tr("切换到单图视图")) {
                         state.viewMode = .single
                     }
                 }
             } else {
-                HStack {
-                    Text("框选工具")
-                    Spacer()
-                    Picker("框选工具", selection: $state.activeTool) {
-                        Text("关闭").tag(ROIShape.none)
-                        Text("椭圆").tag(ROIShape.ellipse)
-                        Text("矩形").tag(ROIShape.rectangle)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.tr("框选工具"))
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Picker(L10n.tr("框选工具"), selection: $state.activeTool) {
+                        Text(L10n.tr("关闭")).tag(ROIShape.none)
+                        Text(L10n.tr("椭圆")).tag(ROIShape.ellipse)
+                        Text(L10n.tr("矩形")).tag(ROIShape.rectangle)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .fixedSize()
                 }
                 Text(
                     state.activeTool == .none
-                        ? "选择「椭圆」或「矩形」后在左侧图像上拖动框选；选回「关闭」可避免看图时误触。"
-                        : "在图像空白处拖动绘制新选区；拖动已有选区内部可按原图整像素平移（保持面积不变）。"
+                        ? L10n.tr("选择「椭圆」或「矩形」后在左侧图像上拖动框选；选回「关闭」可避免看图时误触。")
+                        : L10n.tr("在已有选区外拖动绘制新选区；拖动选区内部可按原图整像素平移（保持面积不变）。")
                 )
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+                if state.activeROI == nil {
+                    HStack(spacing: 8) {
+                        CapsuleAction(L10n.tr("新建椭圆")) { state.createDefaultROI(.ellipse) }
+                        CapsuleAction(L10n.tr("新建矩形")) { state.createDefaultROI(.rectangle) }
+                    }
+                    .help(L10n.tr("在画面中央创建默认选区，方便键盘或旁白用户精确微调"))
+                } else if let roi = state.activeROI, let sample = state.activeSample {
+                    ROIGeometryControls(state: state, sample: sample, roi: roi)
+                }
             }
 
             Divider()
 
             SwitchRow(
-                "所有样本套用同一选区",
+                L10n.tr("所有样本套用同一选区"),
                 isOn: Binding(
                     get: { state.shareROIAcrossSamples },
                     set: { state.setShareROIAcrossSamples($0) }
                 )
             )
-            .help("开启后所有样本共用原图坐标中的同一个 ROI；再次开启时保留已有共用选区，不自动覆盖。")
+            .help(L10n.tr("开启后所有样本共用原图坐标中的同一个 ROI；再次开启时保留已有共用选区，不自动覆盖。"))
 
             if state.shareROIAcrossSamples && state.canReplaceSharedROI {
-                CapsuleAction("用当前样本的选区替换共用 ROI", systemImage: "arrow.triangle.2.circlepath") {
+                CapsuleAction(L10n.tr("用当前样本的选区替换共用 ROI"), systemImage: "arrow.triangle.2.circlepath") {
                     state.replaceSharedROIWithActive()
                 }
             }
 
-            CapsuleAction("清除当前选区", systemImage: "trash") {
+            CapsuleAction(L10n.tr("清除当前选区"), systemImage: "trash") {
                 state.setActiveROI(nil)
             }
             .disabled(state.activeROI == nil)
@@ -1185,45 +1186,61 @@ struct InspectorView: View {
     }
 
     private var roiStatsCard: some View {
-        WorkspaceCard("发光定量读数") {
-            if let stats = state.activeROIStats {
+        WorkspaceCard(L10n.tr("发光定量读数")) {
+            if state.activeROI != nil {
                 if state.currentImageSettings.displayMode == .brightfield {
-                    Text("读数始终来自原始 16 位发光通道，不受当前明场预览或裁切影响。")
+                    Text(L10n.tr("读数始终来自原始 16 位发光通道，不受当前明场预览或裁切影响。"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 let notes = state.activeROIVisibilityNotes
                 if !notes.isEmpty {
-                    Label(notes.joined(separator: "；"), systemImage: "exclamationmark.triangle.fill")
+                    Label {
+                        Text(notes.joined(separator: L10n.tr("；")))
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if let stats = state.activeROIStats {
+                    VStack(spacing: 6) {
+                        roiMetricRow(L10n.tr("总计数"), stats.totalCounts.formatted(.number.precision(.fractionLength(0))))
+                        roiMetricRow(L10n.tr("超阈值和"), stats.netTotalAboveMin.formatted(.number.precision(.fractionLength(0))))
+                        roiMetricRow(L10n.tr("均值"), stats.mean.formatted(.number.precision(.fractionLength(1))))
+                        roiMetricRow(L10n.tr("峰值"), stats.maxVal.formatted())
+                        roiMetricRow(L10n.tr("总体标准差"), stats.stdDev.formatted(.number.precision(.fractionLength(2))))
+                        roiMetricRow(L10n.tr("采样像素数"), "\(stats.pixelCount.formatted()) px")
+                    }
+                } else {
+                    Text(L10n.tr("当前 ROI 完全超出本样本图像边界，无图内采样像素。"))
                         .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                VStack(spacing: 6) {
-                    roiMetricRow("总计数", stats.totalCounts.formatted(.number.precision(.fractionLength(0))))
-                    roiMetricRow("超阈值和", stats.netTotalAboveMin.formatted(.number.precision(.fractionLength(0))))
-                    roiMetricRow("均值", stats.mean.formatted(.number.precision(.fractionLength(1))))
-                    roiMetricRow("峰值", stats.maxVal.formatted())
-                    roiMetricRow("总体标准差", stats.stdDev.formatted(.number.precision(.fractionLength(2))))
-                    roiMetricRow("采样像素数", "\(stats.pixelCount.formatted()) px")
-                }
                 Divider()
-                HStack(spacing: 8) {
-                    CapsuleAction("复制当前", systemImage: "doc.on.doc", primary: true) {
+                VStack(spacing: 8) {
+                    CapsuleAction(L10n.tr("复制当前"), systemImage: "doc.on.doc", primary: true) {
                         state.copyROICSVToClipboard()
                     }
-                    .help("复制当前样本的 ROI 统计表格")
-                    CapsuleAction("复制勾选（\(state.selectedSampleIDs.count)）") {
+                    .disabled(state.activeROIStats == nil)
+                    .help(L10n.tr("复制当前样本的 ROI 统计表格"))
+                    CapsuleAction(L10n.fmt("复制勾选（%lld）", state.selectedSampleIDs.count)) {
                         state.copyROICSVToClipboard(selected: true)
                     }
-                    .disabled(state.selectedSampleIDs.isEmpty)
+                    .disabled(!state.selectionHasAnyValidROI)
                 }
             } else {
-                Text("尚未在当前样本绘制 ROI 选区。选择上方「椭圆」或「矩形」后在单图上拖动即可实时计算发光定量数据。")
+                Text(L10n.tr("尚未在当前样本绘制 ROI 选区。选择上方「椭圆」或「矩形」后在单图上拖动即可实时计算发光定量数据。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if state.selectionHasAnyValidROI {
+                    CapsuleAction(L10n.fmt("复制勾选（%lld）", state.selectedSampleIDs.count)) {
+                        state.copyROICSVToClipboard(selected: true)
+                    }
+                }
             }
         }
     }
@@ -1237,9 +1254,9 @@ struct InspectorView: View {
     }
 
     private var rangeCard: some View {
-        WorkspaceCard("发光范围") {
+        WorkspaceCard(L10n.tr("发光范围")) {
             SwitchRow(
-                "全组统一标尺",
+                L10n.tr("全组统一标尺"),
                 isOn: Binding(
                     get: { state.effectiveUseUnifiedScale },
                     set: { state.settings.useUnifiedScale = $0 }
@@ -1248,31 +1265,31 @@ struct InspectorView: View {
             .disabled(state.viewMode == .grid)
 
             if state.viewMode == .grid {
-                Text("拼图视图自动使用全组统一标尺，切回单图将恢复原设置。")
+                Text(L10n.tr("拼图视图自动使用全组统一标尺，切回单图将恢复原设置。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            SwitchRow("对数标尺 (Log₁₀)", isOn: $state.settings.useLogScale)
+            SwitchRow(L10n.tr("对数标尺 (Log₁₀)"), isOn: $state.settings.useLogScale)
                 .onChange(of: state.settings.useLogScale) { _, log in
                     if log { state.settings.scaleMin = max(1, state.settings.scaleMin) }
                     state.settings.sanitize()
                 }
 
             VStack(spacing: 8) {
-                limitRow("下限", value: safeMinBinding, range: 0...65534, step: 10)
-                limitRow("上限", value: safeMaxBinding, range: 1...65535, step: 50)
+                limitRow(L10n.tr("下限"), value: safeMinBinding, range: (state.settings.useLogScale ? 1 : 0)...65534, step: 10)
+                limitRow(L10n.tr("上限"), value: safeMaxBinding, range: (state.settings.useLogScale ? 2 : 1)...65535, step: 50)
             }
             .disabled(!state.effectiveUseUnifiedScale)
 
-            CapsuleAction("自动（组原生范围）") {
+            CapsuleAction(L10n.tr("自动（组原生范围）")) {
                 state.applyAutoGroupRange()
             }
-            .help("按当前勾选样本的最小下限与最大上限设置全组统一标尺")
+            .help(L10n.tr("按当前勾选样本的最小下限与最大上限设置全组统一标尺"))
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                CapsuleAction("700 – 组峰值") {
+                CapsuleAction(L10n.tr("700 – 组峰值")) {
                     state.applyPreset(minVal: 700, maxVal: state.selectedGroupMaxRaw)
                 }
                 CapsuleAction("700 – 10,000") { state.applyPreset(minVal: 700, maxVal: 10000) }
@@ -1283,7 +1300,7 @@ struct InspectorView: View {
 
             if !state.effectiveUseUnifiedScale, let sample = state.activeSample {
                 let range = state.currentImageSettings.effectiveRange(for: sample)
-                Text("当前样本范围  \(Int(range.0).formatted()) – \(Int(range.1).formatted())")
+                Text(L10n.fmt("当前样本范围  %@ – %@", Int(range.0).formatted(), Int(range.1).formatted()))
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -1303,11 +1320,14 @@ struct InspectorView: View {
                 let clampedPos = min(max(pos, 0), 1)
                 let raw = range.lowerBound + clampedPos * clampedPos * span
                 let snapped: Double
-                if raw < 1000 {
+                if clampedPos <= 0 {
+                    snapped = range.lowerBound
+                } else if clampedPos >= 1 {
+                    snapped = range.upperBound
+                } else if raw < 1000 {
                     snapped = raw.rounded()
                 } else {
-                    let steps = ((raw - range.lowerBound) / step).rounded()
-                    snapped = range.lowerBound + steps * step
+                    snapped = (raw / step).rounded() * step
                 }
                 value.wrappedValue = min(range.upperBound, max(range.lowerBound, snapped))
             }
@@ -1325,7 +1345,7 @@ struct InspectorView: View {
     }
 
     private var paletteCard: some View {
-        WorkspaceCard("伪彩") {
+        WorkspaceCard(L10n.tr("伪彩")) {
             VStack(spacing: 2) {
                 ForEach(FluorescenceColormap.allCases) { map in
                     PaletteOptionRow(
@@ -1345,15 +1365,15 @@ struct InspectorView: View {
         let isDefaultBrightfield = state.settings.bfAutoLevel
             && abs(state.settings.bfBrightness) < 0.001
             && abs(state.settings.bfContrast - 1.0) < 0.001
-        return WorkspaceCard("叠加与明场") {
-            SwitchRow("隐藏不高于下限的信号", isOn: Binding(
+        return WorkspaceCard(L10n.tr("叠加与明场")) {
+            SwitchRow(L10n.tr("隐藏不高于下限的信号"), isOn: Binding(
                 get: { effectiveMode == .cutout || state.settings.transparentBelowMin },
                 set: { state.settings.transparentBelowMin = $0 }
             ))
             .disabled(luminescenceDisabled || effectiveMode == .cutout)
 
             adjustment(
-                "不透明度",
+                L10n.tr("不透明度"),
                 value: $state.settings.lumOpacity,
                 range: 0.1...1,
                 readout: state.settings.lumOpacity.formatted(.percent.precision(.fractionLength(0)))
@@ -1361,7 +1381,7 @@ struct InspectorView: View {
             .disabled(luminescenceDisabled)
 
             adjustment(
-                "边缘柔化",
+                L10n.tr("边缘柔化"),
                 value: $state.settings.softEdgeFeather,
                 range: 0...0.25,
                 readout: state.settings.softEdgeFeather.formatted(.percent.precision(.fractionLength(0)))
@@ -1371,9 +1391,9 @@ struct InspectorView: View {
             Divider()
 
             HStack {
-                Text("明场调整").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                Text(L10n.tr("明场调整")).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                 Spacer()
-                Button("重置明场") {
+                Button(L10n.tr("重置明场")) {
                     state.resetBrightfield()
                 }
                 .buttonStyle(.link)
@@ -1381,11 +1401,11 @@ struct InspectorView: View {
                 .disabled(brightfieldDisabled || isDefaultBrightfield)
             }
 
-            SwitchRow("明场自动窗口", isOn: $state.settings.bfAutoLevel)
+            SwitchRow(L10n.tr("明场自动窗口"), isOn: $state.settings.bfAutoLevel)
                 .disabled(brightfieldDisabled)
 
             adjustment(
-                "明场亮度",
+                L10n.tr("明场亮度"),
                 value: $state.settings.bfBrightness,
                 range: -0.4...0.4,
                 readout: String(format: "%+.2f", state.settings.bfBrightness)
@@ -1393,7 +1413,7 @@ struct InspectorView: View {
             .disabled(brightfieldDisabled)
 
             adjustment(
-                "明场对比",
+                L10n.tr("明场对比"),
                 value: $state.settings.bfContrast,
                 range: 0.5...2.5,
                 readout: String(format: "%.2f×", state.settings.bfContrast)
@@ -1405,43 +1425,45 @@ struct InspectorView: View {
     private func adjustment(
         _ name: String, value: Binding<Double>, range: ClosedRange<Double>, readout: String
     ) -> some View {
-        HStack {
-            Text(name).frame(width: 56, alignment: .leading)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(name)
+                Spacer(minLength: 8)
+                Text(readout)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
             Slider(value: value, in: range).accessibilityLabel(name)
-            Text(readout)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(width: 44, alignment: .trailing)
         }
     }
 
     private var scaleStyleCard: some View {
-        WorkspaceCard("标尺与拼图") {
-            Picker("标尺底色", selection: $state.settings.colorbarTheme) {
-                ForEach(ColorbarTheme.allCases) { theme in Text(theme.rawValue).tag(theme) }
+        WorkspaceCard(L10n.tr("标尺与拼图")) {
+            Picker(L10n.tr("标尺底色"), selection: $state.settings.colorbarTheme) {
+                ForEach(ColorbarTheme.allCases) { theme in Text(theme.localizedTitle).tag(theme) }
             }
             HStack {
-                Text("单位标签")
+                Text(L10n.tr("单位标签"))
                 TextField("Counts", text: $state.settings.colorbarUnit)
                     .textFieldStyle(.roundedBorder)
             }
-            .help("仅修改标注，不改变原始计数或换算单位。")
+            .help(L10n.tr("仅修改标注，不改变原始计数或换算单位。"))
 
-            SwitchRow("科学计数法刻度 (1.5×10⁴)", isOn: $state.settings.scientificNotation)
-            SwitchRow("右侧预览标尺", isOn: $state.settings.showColorbarInPreview)
-            SwitchRow("拼图显示样本名", isOn: $state.settings.showSampleTitleInGrid)
-            Stepper("拼图列数  \(state.settings.gridColumns) 列", value: $state.settings.gridColumns, in: 1...10)
+            SwitchRow(L10n.tr("科学计数法刻度 (1.5×10⁴)"), isOn: $state.settings.scientificNotation)
+            SwitchRow(L10n.tr("右侧预览标尺"), isOn: $state.settings.showColorbarInPreview)
+            SwitchRow(L10n.tr("拼图显示样本名"), isOn: $state.settings.showSampleTitleInGrid)
+            Stepper(L10n.fmt("拼图列数  %lld 列", state.settings.gridColumns), value: $state.settings.gridColumns, in: 1...10)
         }
     }
 
     private var exportCard: some View {
         let fmt = state.exportImageFormat.rawValue
         let hasBF = state.activeSample?.brightfield != nil
-        return WorkspaceCard("导出 · 300 DPI") {
+        return WorkspaceCard(L10n.tr("导出 · 300 DPI")) {
             HStack {
-                Text("导出格式")
+                Text(L10n.tr("导出格式"))
                 Spacer()
-                Picker("导出格式", selection: $state.exportImageFormat) {
+                Picker(L10n.tr("导出格式"), selection: $state.exportImageFormat) {
                     ForEach(ExportImageFormat.allCases) { format in
                         Text(format.rawValue).tag(format)
                     }
@@ -1450,10 +1472,12 @@ struct InspectorView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
             }
-            .help("应用于组合图、明场图、发光图、透明层、标尺与拼图（TIFF 为无损 LZW，保留透明通道与 300 DPI）")
+            .help(L10n.tr("应用于组合图、明场图、发光图、透明层、标尺与拼图（TIFF 为无损 LZW，保留透明通道与 300 DPI）"))
 
             CapsuleAction(
-                hasBF ? "导出组合图（三合一 \(fmt)）" : "导出组合图（发光 + 标尺 \(fmt)）",
+                hasBF
+                    ? L10n.fmt("导出组合图（明场 + 发光 + 标尺 · %@）", fmt)
+                    : L10n.fmt("导出组合图（发光 + 标尺 · %@）", fmt),
                 systemImage: "square.stack.3d.up",
                 primary: true
             ) {
@@ -1463,26 +1487,26 @@ struct InspectorView: View {
             .disabled(state.activeSample == nil)
             .help(
                 hasBF
-                    ? "将当前样本的明场 + 发光 + 标尺合成一张 300 DPI \(fmt) 导出 (⌘E)"
-                    : "当前样本无明场，将发光图与标尺合成一张 300 DPI \(fmt) 导出 (⌘E)"
+                    ? L10n.fmt("将当前样本的明场 + 发光 + 标尺合成一张 300 DPI %@ 导出 (⌘E)", fmt)
+                    : L10n.fmt("当前样本无明场，将发光图与标尺合成一张 300 DPI %@ 导出 (⌘E)", fmt)
             )
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("分图分别导出（\(fmt)）")
+                Text(L10n.fmt("分图分别导出（%@）", fmt))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    CapsuleAction("明场图") { state.exportSampleLayer(.brightfield) }
+                    CapsuleAction(L10n.tr("明场图")) { state.exportSampleLayer(.brightfield) }
                         .disabled(!hasBF)
-                        .help("单独导出当前样本的明场原图（300 DPI \(fmt)）")
-                    CapsuleAction("发光图") { state.exportSampleLayer(.luminescence) }
-                        .help("单独导出当前样本的发光图（300 DPI \(fmt)）")
+                        .help(L10n.fmt("单独导出当前样本的明场渲染图（300 DPI %@）", fmt))
+                    CapsuleAction(L10n.tr("发光图")) { state.exportSampleLayer(.luminescence) }
+                        .help(L10n.fmt("单独导出当前样本的发光图（300 DPI %@）", fmt))
                 }
                 HStack(spacing: 8) {
-                    CapsuleAction("透明发光层") { state.exportSampleLayer(.cutout) }
-                        .help("单独导出透明底发光层，保留透明通道（300 DPI \(fmt)）")
-                    CapsuleAction("独立标尺") { state.exportStandaloneColorbar() }
-                        .help("单独导出高清标尺条（300 DPI \(fmt)）")
+                    CapsuleAction(L10n.tr("透明发光层")) { state.exportSampleLayer(.cutout) }
+                        .help(L10n.fmt("单独导出透明底发光层，保留透明通道（300 DPI %@）", fmt))
+                    CapsuleAction(L10n.tr("独立标尺")) { state.exportStandaloneColorbar() }
+                        .help(L10n.fmt("单独导出高清标尺条（300 DPI %@）", fmt))
                 }
             }
             .disabled(state.activeSample == nil)
@@ -1490,26 +1514,31 @@ struct InspectorView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("多样本与原始数据")
+                Text(L10n.tr("多样本与原始数据"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    CapsuleAction("导出拼图（\(state.selectedSamples.count)）") {
+                    CapsuleAction(L10n.fmt("导出拼图（%lld）", state.selectedSamples.count)) {
                         state.exportFigureGridNow()
                     }
                     .disabled(state.selectedSamples.isEmpty || !state.effectiveUseUnifiedScale ||
                         (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
-                    .help("导出已选样本的统一标尺拼图（300 DPI \(fmt)）")
+                    .help(L10n.fmt("导出已选样本的统一标尺拼图（300 DPI %@）", fmt))
 
-                    CapsuleAction("16 位原始 TIFF") { state.exportCurrentRaw16TIFF() }
+                    CapsuleAction(L10n.tr("16 位原始 TIFF")) { state.exportCurrentRaw16TIFF() }
                         .disabled(state.activeSample == nil)
-                        .help("导出未经裁切与着色的无损 16 位单通道原始发光 TIFF")
+                        .help(L10n.tr("导出未经裁切与着色的无损 16 位单通道原始发光 TIFF"))
                 }
-                if state.displayMode.requiresBrightfield && !state.selectedSampleIDs.isEmpty && !state.selectionHasBrightfield {
-                    Text("勾选的样本中有缺少明场的图像，请切换到发光图或透明层再导出拼图。")
+                if !state.effectiveUseUnifiedScale && !state.selectedSampleIDs.isEmpty {
+                    Text(L10n.tr("导出多样本拼图需开启「全组统一标尺」或在拼图视图下导出。"))
                         .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if state.displayMode.requiresBrightfield && !state.selectedSampleIDs.isEmpty && !state.selectionHasBrightfield {
+                    Text(L10n.tr("勾选的样本中有缺少明场的图像，请切换到发光图或透明层再导出拼图。"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                CapsuleAction("批量导出已选样本…", systemImage: "square.and.arrow.up") {
+                CapsuleAction(L10n.tr("批量导出已选样本…"), systemImage: "square.and.arrow.up") {
                     state.showBatchOptions()
                 }
                 .disabled(state.selectedSamples.isEmpty)
@@ -1531,7 +1560,7 @@ private struct PaletteOptionRow: View {
                     .fill(map.swiftUIGradient)
                     .frame(width: 78, height: 12)
                     .overlay(Capsule().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5))
-                Text(map.rawValue).lineLimit(1)
+                Text(map.localizedTitle).lineLimit(1)
                 Spacer(minLength: 0)
                 if selected {
                     Image(systemName: "checkmark")
@@ -1584,15 +1613,15 @@ struct BatchExportSheet: View {
         let ext = state.batchOptions.imageFormat.fileExtension
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("批量导出").font(.title2.bold())
+                Text(L10n.tr("批量导出")).font(.title2.bold())
                 Spacer()
-                Text("已选 \(count) 个样本").foregroundStyle(.secondary)
+                Text(L10n.fmt("已选 %lld 个样本", count)).foregroundStyle(.secondary)
             }
 
             HStack {
-                Text("渲染图格式（300 DPI）").font(.callout.weight(.medium))
+                Text(L10n.tr("渲染图格式（300 DPI）")).font(.callout.weight(.medium))
                 Spacer()
-                Picker("渲染图格式", selection: $state.batchOptions.imageFormat) {
+                Picker(L10n.tr("渲染图格式"), selection: $state.batchOptions.imageFormat) {
                     ForEach(ExportImageFormat.allCases) { format in
                         Text(format.rawValue).tag(format)
                     }
@@ -1603,62 +1632,66 @@ struct BatchExportSheet: View {
             }
 
             SwitchRow(
-                "全组统一标尺导出（\(Int(state.settings.scaleMin).formatted())–\(Int(state.settings.scaleMax).formatted())）",
+                L10n.fmt("全组统一标尺导出（%@–%@）", Int(state.settings.scaleMin).formatted(), Int(state.settings.scaleMax).formatted()),
                 isOn: Binding(get: { state.batchOptions.forceUnifiedScale }, set: { state.configureBatch(unified: $0) })
             )
             .font(.callout.weight(.medium))
 
             if !state.batchOptions.forceUnifiedScale {
-                Label("各样本使用独立标尺，已关闭拼图和共用标尺导出。", systemImage: "info.circle")
+                Label(L10n.tr("各样本使用独立标尺，已关闭拼图和共用标尺导出。"), systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if !state.selectionHasBrightfield {
-                Label("所选样本中有缺少明场的图像，已禁用明场叠图和明场图，可导出组合图（发光 + 标尺）、发光图、透明层和发光拼图。", systemImage: "info.circle")
+                Label(L10n.tr("所选样本中有缺少明场的图像，已禁用明场叠图和明场图，可导出组合图、发光图、透明层和发光拼图。"), systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)
             }
 
-            WorkspaceCard("导出内容") {
-                Toggle(
-                    state.selectionHasBrightfield
-                        ? "组合图：明场 + 发光 + 标尺 (*_with_scale.\(ext))"
-                        : "组合图：发光 + 标尺 (*_with_scale.\(ext))",
-                    isOn: $state.batchOptions.exportOverlayWithScale
-                )
-                Toggle("明场叠加图（不含标尺）(*_overlay.\(ext))", isOn: $state.batchOptions.exportOverlay)
+            WorkspaceCard(L10n.tr("导出内容")) {
+                Toggle(isOn: $state.batchOptions.exportOverlayWithScale) {
+                    Text(
+                        state.selectionHasBrightfield
+                            ? L10n.fmt("组合图：明场 + 发光 + 标尺 (*_with_scale.%@)", ext)
+                            : (state.selectionHasMixedBrightfield
+                                ? L10n.fmt("组合图：按样本自动叠图 + 标尺 (*_with_scale.%@)", ext)
+                                : L10n.fmt("组合图：发光 + 标尺 (*_with_scale.%@)", ext))
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                Toggle(L10n.fmt("明场叠加图（不含标尺）(*_overlay.%@)", ext), isOn: $state.batchOptions.exportOverlay)
                     .disabled(!state.selectionHasBrightfield)
                 Divider()
-                Toggle("单独明场图 (*_brightfield.\(ext))", isOn: $state.batchOptions.exportBrightfield)
+                Toggle(L10n.fmt("单独明场图 (*_brightfield.%@)", ext), isOn: $state.batchOptions.exportBrightfield)
                     .disabled(!state.selectionHasBrightfield)
-                Toggle("单独发光图 (*_luminescence.\(ext))", isOn: $state.batchOptions.exportLuminescence)
-                Toggle("单独透明发光层 (*_cutout.\(ext))", isOn: $state.batchOptions.exportCutout)
-                Toggle("独立 300 DPI 高清标尺条 (00_Colorbar.\(ext))", isOn: $state.batchOptions.exportColorbar)
+                Toggle(L10n.fmt("单独发光图 (*_luminescence.%@)", ext), isOn: $state.batchOptions.exportLuminescence)
+                Toggle(L10n.fmt("单独透明发光层 (*_cutout.%@)", ext), isOn: $state.batchOptions.exportCutout)
+                Toggle(L10n.fmt("独立 300 DPI 高清标尺条 (00_Colorbar.%@)", ext), isOn: $state.batchOptions.exportColorbar)
                     .disabled(!state.batchOptions.forceUnifiedScale)
                 Divider()
-                Toggle("统一标尺多样本拼图 (00_Figure_Grid.\(ext))", isOn: $state.batchOptions.exportGrid)
+                Toggle(L10n.fmt("统一标尺多样本拼图 (00_Figure_Grid.%@)", ext), isOn: $state.batchOptions.exportGrid)
                     .disabled(!state.batchOptions.forceUnifiedScale)
                 if state.batchOptions.exportGrid && state.batchOptions.forceUnifiedScale {
-                    Picker("拼图模式", selection: $state.batchOptions.gridDisplayMode) {
-                        Text("叠图").tag(DisplayMode.overlay)
+                    Picker(L10n.tr("拼图模式"), selection: $state.batchOptions.gridDisplayMode) {
+                        Text(DisplayMode.overlay.localizedTitle).tag(DisplayMode.overlay)
                             .disabled(!state.selectionHasBrightfield)
-                        Text("发光").tag(DisplayMode.luminescence)
-                        Text("透明层").tag(DisplayMode.cutout)
-                        Text("明场").tag(DisplayMode.brightfield)
+                        Text(DisplayMode.luminescence.localizedTitle).tag(DisplayMode.luminescence)
+                        Text(DisplayMode.cutout.localizedTitle).tag(DisplayMode.cutout)
+                        Text(DisplayMode.brightfield.localizedTitle).tag(DisplayMode.brightfield)
                             .disabled(!state.selectionHasBrightfield)
                     }
                     .pickerStyle(.segmented)
                     .padding(.leading, 20)
                 }
-                Toggle("标尺与 ROI 定量元数据表 (00_Scale_Metadata.csv)", isOn: $state.batchOptions.exportMetadataCSV)
-                Toggle("16 位原始发光 TIFF 和 BLT2 明场 TIFF (*_raw16.tif)", isOn: $state.batchOptions.exportRaw16TIFF)
+                Toggle(L10n.tr("标尺与 ROI 定量元数据表 (00_Scale_Metadata.csv)"), isOn: $state.batchOptions.exportMetadataCSV)
+                Toggle(L10n.tr("16 位原始发光 TIFF 和 BLT2 明场 TIFF (*_raw16.tif)"), isOn: $state.batchOptions.exportRaw16TIFF)
             }
 
             HStack {
                 Spacer()
-                Button("取消") {
+                Button(L10n.tr("取消")) {
                     state.showBatchExportSheet = false
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("选择目录并开始导出…") {
+                Button(L10n.tr("选择目录并开始导出…")) {
                     state.runBatchExport()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -1673,8 +1706,66 @@ struct BatchExportSheet: View {
             .controlSize(.large)
         }
         .padding(24)
-        .frame(width: 500)
+        .frame(minWidth: 500, idealWidth: 540, maxWidth: 620)
         .background(.background)
+    }
+}
+
+private struct ROIGeometryControls: View {
+    @ObservedObject var state: AppState
+    let sample: BLT2Sample
+    let roi: ROIRegion
+
+    var body: some View {
+        let r = roi.pixelRect.standardized
+        let x = Int(r.minX.rounded())
+        let y = Int(r.minY.rounded())
+        let w = max(1, Int(r.width.rounded()))
+        let h = max(1, Int(r.height.rounded()))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(L10n.tr("位置与尺寸")).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 4) {
+                    nudgeButton("arrow.left", label: L10n.tr("ROI 向左移动 1 像素"), dx: -1, dy: 0)
+                    nudgeButton("arrow.up", label: L10n.tr("ROI 向上移动 1 像素"), dx: 0, dy: -1)
+                    nudgeButton("arrow.down", label: L10n.tr("ROI 向下移动 1 像素"), dx: 0, dy: 1)
+                    nudgeButton("arrow.right", label: L10n.tr("ROI 向右移动 1 像素"), dx: 1, dy: 0)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            HStack(spacing: 8) {
+                roiField("X", value: x) { state.updateActiveROICoordinate(.x, to: $0) }
+                roiField("Y", value: y) { state.updateActiveROICoordinate(.y, to: $0) }
+            }
+            HStack(spacing: 8) {
+                roiField(L10n.tr("宽"), value: w) { state.updateActiveROICoordinate(.width, to: $0) }
+                roiField(L10n.tr("高"), value: h) { state.updateActiveROICoordinate(.height, to: $0) }
+            }
+        }
+    }
+
+    private func nudgeButton(_ symbol: String, label: String, dx: Int, dy: Int) -> some View {
+        Button {
+            let step = NSEvent.modifierFlags.contains(.shift) ? 10 : 1
+            state.nudgeActiveROI(dx: dx * step, dy: dy * step)
+        } label: {
+            Image(systemName: symbol)
+        }
+        .accessibilityLabel(label)
+        .help(L10n.fmt("%@（按住 Shift 每次 10 像素）", label))
+    }
+
+    private func roiField(_ title: String, value: Int, commit: @escaping (Int) -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(title).foregroundStyle(.secondary).frame(minWidth: 16, alignment: .leading)
+            TextField(title, value: Binding(get: { value }, set: { commit($0) }), format: .number)
+                .textFieldStyle(.roundedBorder)
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .accessibilityLabel("ROI \(title)")
+        }
     }
 }
 
@@ -1690,15 +1781,14 @@ struct CheckerboardBackground: View {
             let sq: CGFloat = 12
             let cols = Int(ceil(size.width / sq))
             let rows = Int(ceil(size.height / sq))
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(light))
+            var darkSquares = Path()
             for r in 0..<rows {
-                for c in 0..<cols {
-                    let isLight = (r + c).isMultiple(of: 2)
-                    ctx.fill(
-                        Path(CGRect(x: CGFloat(c) * sq, y: CGFloat(r) * sq, width: sq, height: sq)),
-                        with: .color(isLight ? light : dark)
-                    )
+                for c in 0..<cols where !(r + c).isMultiple(of: 2) {
+                    darkSquares.addRect(CGRect(x: CGFloat(c) * sq, y: CGFloat(r) * sq, width: sq, height: sq))
                 }
             }
+            ctx.fill(darkSquares, with: .color(dark))
         }
     }
 }

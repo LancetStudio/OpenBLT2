@@ -212,6 +212,7 @@ struct VerifyCore {
         print("8) Independent scale, re-import, CSV privacy, alpha, DPI and scientific notation passed")
         try verifyTIFFAndStatistics(in: tmpDir)
         try verifyTransparentGrid(sample: s0)
+        try verifyHardenedTIFFAndExports(sample: s0, in: tmpDir)
         if CommandLine.arguments.count == 2 {
             let root = URL(fileURLWithPath: CommandLine.arguments[1])
             let (samples, errors) = BLT2Parser.discoverAndLoad(urls: [root])
@@ -439,5 +440,452 @@ struct VerifyCore {
             try require(alpha(5, 5) == 0 && alpha(5, 200) == 255, "Cutout flattened on \(theme)")
         }
         print("10) Transparent mosaic tiles preserved for all scale backgrounds")
+    }
+
+    static func verifyHardenedTIFFAndExports(sample: BLT2Sample, in root: URL) throws {
+        let dir = root.appendingPathComponent("hardened-audit", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+
+        func makeTIFF(
+            width: UInt16 = 2, height: UInt16 = 2, bits: UInt16 = 16,
+            photometric: UInt16 = 1, sampleFormat: UInt16 = 1, big: Bool = false
+        ) -> Data {
+            var bytes = Data()
+            func short(_ n: UInt16) {
+                withUnsafeBytes(of: big ? n.bigEndian : n.littleEndian) { bytes.append(contentsOf: $0) }
+            }
+            func long(_ n: UInt32) {
+                withUnsafeBytes(of: big ? n.bigEndian : n.littleEndian) { bytes.append(contentsOf: $0) }
+            }
+            short(big ? 0x4d4d : 0x4949)
+            short(42)
+            long(8)
+            let pixelBytes = UInt16((Int(width) * Int(height) * Int(bits) + 7) / 8)
+            let tags: [(UInt16, UInt16)] = [
+                (256, width), (257, height), (258, bits), (259, 1), (262, photometric),
+                (273, 146), (277, 1), (278, height), (279, pixelBytes), (284, 1), (339, sampleFormat),
+            ]
+            short(UInt16(tags.count))
+            for (tag, value) in tags {
+                short(tag); short(3); long(1); short(value); short(0)
+            }
+            long(0)
+            if bits == 16 {
+                for n: UInt16 in [1, 256, 32768, 65535] { short(n) }
+            } else {
+                // Packed 12-bit or 10-bit data of length pixelBytes
+                bytes.append(Data(repeating: 0xAA, count: Int(pixelBytes)))
+            }
+            return bytes
+        }
+
+        // 1) Truncated uncompressed 16-bit TIFF MUST be rejected (1, 2, 4 missing bytes)
+        let fullTIFF = makeTIFF()
+        for drop in [1, 2, 4] {
+            let url = dir.appendingPathComponent("trunc_\(drop)-raw[0,65535].tif")
+            try fullTIFF.dropLast(drop).write(to: url)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: url)) == nil, "Truncated TIFF (-\(drop)B) accepted")
+        }
+
+        // 2) 10-bit, 12-bit, 14-bit TIFF MUST be rejected (no silent 16x bit-depth scaling)
+        for badBits: UInt16 in [10, 12, 14] {
+            let url = dir.appendingPathComponent("bits_\(badBits)-raw[0,4095].tif")
+            try makeTIFF(bits: badBits).write(to: url)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: url)) == nil, "\(badBits)-bit TIFF accepted")
+        }
+
+        // 3) WhiteIsZero (photometric = 0) inverted 16-bit TIFF MUST be rejected
+        let invertedURL = dir.appendingPathComponent("inverted-raw[0,65535].tif")
+        try makeTIFF(photometric: 0).write(to: invertedURL)
+        try require((try? BLT2Parser.parseTIFFPair(rawURL: invertedURL)) == nil, "WhiteIsZero TIFF accepted")
+
+        // 4) Legitimate luminescence filename starting with "BrightfieldControl" MUST be accepted
+        let bfNamedLum = dir.appendingPathComponent("BrightfieldControl_luminescence_raw16.tif")
+        try fullTIFF.write(to: bfNamedLum)
+        let parsedBFNamed = try BLT2Parser.parseTIFFPair(rawURL: bfNamedLum)
+        try require(parsedBFNamed.luminescence == [1, 256, 32768, 65535], "BrightfieldControl luminescence rejected")
+        try require(!parsedBFNamed.metadataSummary.contains("16-bit TIFF"), "Redundant 16-bit in TIFF metadataSummary")
+
+        // 5) Rendered TIFFs exported from a "-raw[600,9600]" source name MUST be ignored by folder scan
+        let rawSourceDir = dir.appendingPathComponent("raw-named-exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawSourceDir, withIntermediateDirectories: false)
+        let rawNamedSample = BLT2Sample(
+            id: UUID(),
+            url: dir.appendingPathComponent("Mouse1-In vivo luminescence[1]-raw[600,9600].tif"),
+            sourceFormat: "TIFF",
+            displayName: "Mouse1[1]-raw[600,9600]",
+            modelName: "TIFF",
+            serialNumber: "",
+            softwareVersion: "",
+            width: sample.width,
+            height: sample.height,
+            brightfield: sample.brightfield,
+            bfNativeMin: sample.bfNativeMin,
+            bfNativeMax: sample.bfNativeMax,
+            luminescence: sample.luminescence,
+            lumNativeMin: sample.lumNativeMin,
+            lumNativeMax: sample.lumNativeMax,
+            lumActualMin: sample.lumActualMin,
+            lumActualMax: sample.lumActualMax,
+            exposureMs: sample.exposureMs,
+            bfExposureMs: sample.bfExposureMs
+        )
+        var tiffBatch = Exporter.BatchExportOptions()
+        tiffBatch.imageFormat = .tiff
+        tiffBatch.exportOverlay = true
+        tiffBatch.exportOverlayWithScale = true
+        tiffBatch.exportLuminescence = true
+        tiffBatch.exportCutout = true
+        tiffBatch.exportBrightfield = true
+        tiffBatch.exportGrid = true
+        tiffBatch.exportColorbar = true
+        tiffBatch.exportMetadataCSV = true
+        _ = try Exporter.batchExport(
+            samples: [rawNamedSample], settings: RenderSettings(), roisBySample: [:], sharedROI: nil,
+            options: tiffBatch, to: rawSourceDir)
+        let (reloaded, reloadErrs) = BLT2Parser.discoverAndLoad(urls: [rawSourceDir])
+        try require(reloaded.isEmpty && reloadErrs.isEmpty, "Rendered -raw TIFFs mistaken for raw input: \(reloadErrs)")
+
+        // 6) CSV UTF-8 BOM + ASCII Colormap identifier
+        let csvBytes = try Data(contentsOf: rawSourceDir.appendingPathComponent("00_Scale_Metadata.csv"))
+        try require(csvBytes.starts(with: [0xEF, 0xBB, 0xBF]), "CSV missing UTF-8 BOM")
+        let csvStr = String(decoding: csvBytes, as: UTF8.self)
+        try require(csvStr.contains(",\"BLT_Rainbow\","), "CSV colormap must use stable ASCII identifier")
+
+        // 7) Short-height figure grid colorbar height protection & symmetric brightfield grid width
+        let wideSample = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("Wide.blt2"), sourceFormat: "BLT2",
+            displayName: "Wide", modelName: "GV6000 Plus", serialNumber: "", softwareVersion: "",
+            width: 1000, height: 64, brightfield: [UInt16](repeating: 30000, count: 64000),
+            bfNativeMin: 10000, bfNativeMax: 50000, luminescence: [UInt16](repeating: 5000, count: 64000),
+            lumNativeMin: 700, lumNativeMax: 15000, lumActualMin: 5000, lumActualMax: 5000,
+            exposureMs: 5000, bfExposureMs: 50
+        )
+        var wideSettings = RenderSettings()
+        wideSettings.showSampleTitleInGrid = false
+        let wideGrid = ImageRenderer.renderFigureGrid(samples: [wideSample], settings: wideSettings)
+        try require(wideGrid != nil && wideGrid!.height >= 260 + 56, "Short-height grid did not protect colorbar height")
+
+        var bfOnlySettings = RenderSettings()
+        bfOnlySettings.displayMode = .brightfield
+        bfOnlySettings.showSampleTitleInGrid = false
+        let bfGrid = ImageRenderer.renderFigureGrid(samples: [sample], settings: bfOnlySettings)
+        try require(bfGrid != nil && bfGrid!.width == sample.width + 56, "Brightfield grid right margin asymmetric")
+
+        // 8) Narrow scientific ticks & sub-unit scientific notation
+        try require(ImageRenderer.formatTickValue(0.5, scientific: true) == "5.0×10⁻¹", "Sub-unit scientific format")
+        var narrowSettings = RenderSettings()
+        narrowSettings.scientificNotation = true
+        try require(ImageRenderer.renderColorbar(lo: 12000, hi: 12001, settings: narrowSettings) != nil, "Narrow sci colorbar")
+        narrowSettings.scientificNotation = false
+        try require(ImageRenderer.renderColorbar(lo: 0, hi: 1, settings: narrowSettings) != nil, "Narrow linear colorbar")
+
+        // 9) Per-output cancellation on single sample & concurrent non-clobbering batch write
+        let singleCancelDir = dir.appendingPathComponent("single-cancel", isDirectory: true)
+        try FileManager.default.createDirectory(at: singleCancelDir, withIntermediateDirectories: false)
+        var multiLayerOpts = Exporter.BatchExportOptions()
+        multiLayerOpts.exportOverlay = true
+        multiLayerOpts.exportLuminescence = true
+        multiLayerOpts.exportCutout = true
+        multiLayerOpts.exportBrightfield = true
+        multiLayerOpts.exportGrid = false
+        multiLayerOpts.exportColorbar = false
+        multiLayerOpts.exportMetadataCSV = false
+        var checkCalls = 0
+        let midCancel = try Exporter.batchExportWithProgress(
+            samples: [sample], settings: RenderSettings(), roisBySample: [:], sharedROI: nil,
+            options: multiLayerOpts, to: singleCancelDir,
+            isCancelled: {
+                checkCalls += 1
+                // Cancel mid-sample after overlay render/encode before sample commits
+                return checkCalls >= 4
+            },
+            onProgress: nil
+        )
+        let singleCancelRemaining = try FileManager.default.contentsOfDirectory(atPath: singleCancelDir.path)
+        try require(midCancel.cancelled && midCancel.written == 0 && singleCancelRemaining.isEmpty,
+                    "Single-sample mid-layer cancel failed: \(midCancel) remaining=\(singleCancelRemaining)")
+
+        // Simulate concurrent writer creating a colliding file right inside directory
+        let raceDir = dir.appendingPathComponent("race-no-clobber", isDirectory: true)
+        try FileManager.default.createDirectory(at: raceDir, withIntermediateDirectories: false)
+        let sentinel = Data("KEEP_ME".utf8)
+        let existingOverlay = raceDir.appendingPathComponent("Fixture_overlay.png")
+        try sentinel.write(to: existingOverlay)
+        var oneOpt = Exporter.BatchExportOptions()
+        oneOpt.exportOverlay = true
+        oneOpt.exportCutout = false
+        oneOpt.exportGrid = false
+        oneOpt.exportColorbar = false
+        oneOpt.exportMetadataCSV = false
+        _ = try Exporter.batchExport(
+            samples: [sample], settings: RenderSettings(), roisBySample: [:], sharedROI: nil,
+            options: oneOpt, to: raceDir)
+        try require(try Data(contentsOf: existingOverlay) == sentinel, "Existing file was overwritten!")
+
+        // 10) Compressed TIFF truncated stream rejection (LZW, Deflate, PackBits) + IFD overlap rejection
+        func makeCustomTIFF(
+            width: UInt32, height: UInt32, bits: UInt16 = 16, compression: UInt16 = 1,
+            photometric: UInt16 = 1, spp: UInt16 = 1, payload: Data, overlapIFD: Bool = false
+        ) -> Data {
+            var d = Data()
+            func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            u16(0x4949); u16(42); u32(8)
+            let bpsOutOfLine = spp > 2
+            let tagCount = 10
+            let ifdEnd = 8 + 2 + tagCount * 12 + 4
+            let bpsOffset = ifdEnd
+            let dataOffset = bpsOutOfLine ? (ifdEnd + Int(spp) * 2) : ifdEnd
+            u16(UInt16(tagCount))
+            func tag(_ id: UInt16, _ type: UInt16, _ count: UInt32, _ val: UInt32) {
+                u16(id); u16(type); u32(count); u32(val)
+            }
+            tag(256, 4, 1, width)
+            tag(257, 4, 1, height)
+            if bpsOutOfLine {
+                tag(258, 3, UInt32(spp), UInt32(bpsOffset))
+            } else {
+                tag(258, 3, UInt32(spp), UInt32(bits))
+            }
+            tag(259, 3, 1, UInt32(compression))
+            tag(262, 3, 1, UInt32(photometric))
+            tag(273, 4, 1, overlapIFD ? 8 : UInt32(dataOffset))
+            tag(277, 3, 1, UInt32(spp))
+            tag(278, 4, 1, height)
+            tag(279, 4, 1, UInt32(payload.count))
+            tag(339, 3, 1, 1)
+            u32(0)
+            if bpsOutOfLine {
+                for _ in 0..<spp { u16(bits) }
+            }
+            d.append(payload)
+            return d
+        }
+
+        // Valid LZW 16-bit TIFF round-trip
+        var lzwPixels = [UInt16](repeating: 0, count: 64 * 64)
+        for i in 0..<lzwPixels.count { lzwPixels[i] = UInt16((i * 53 + 17) % 65535) }
+        let lzwRaw = lzwPixels.withUnsafeBufferPointer { Data(bytes: $0.baseAddress!, count: lzwPixels.count * 2) }
+        let cgLZW = CGImage(
+            width: 64, height: 64, bitsPerComponent: 16, bitsPerPixel: 16, bytesPerRow: 128,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue),
+            provider: CGDataProvider(data: lzwRaw as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+        let lzwValidURL = dir.appendingPathComponent("lzw_valid.tif")
+        let lzwDest = CGImageDestinationCreateWithURL(lzwValidURL as CFURL, "public.tiff" as CFString, 1, nil)!
+        CGImageDestinationAddImage(lzwDest, cgLZW, [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 5]] as CFDictionary)
+        try require(CGImageDestinationFinalize(lzwDest), "Write LZW fixture")
+        let lzwParsed = try BLT2Parser.parseTIFFPair(rawURL: lzwValidURL)
+        try require(lzwParsed.luminescence == lzwPixels, "Valid LZW 16-bit TIFF mismatch")
+
+        // Truncated compressed streams (LZW, Deflate, PackBits) MUST be rejected
+        for (name, comp, badStream): (String, UInt16, Data) in [
+            ("lzw", 5, Data([0x80, 0x00, 0x01, 0x02, 0x03])),
+            ("deflate", 8, Data([0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01])),
+            ("packbits", 32773, Data([0x01, 0x12, 0x34])),
+        ] {
+            let u = dir.appendingPathComponent("trunc_\(name).tif")
+            try makeCustomTIFF(width: 32, height: 32, compression: comp, payload: badStream).write(to: u)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: u)) == nil, "Truncated \(name) TIFF accepted!")
+        }
+
+        // IFD-overlapping StripOffset MUST be rejected
+        let overlapURL = dir.appendingPathComponent("ifd_overlap.tif")
+        try makeCustomTIFF(width: 8, height: 8, payload: Data(repeating: 0x22, count: 128), overlapIFD: true).write(to: overlapURL)
+        try require((try? BLT2Parser.parseTIFFPair(rawURL: overlapURL)) == nil, "IFD-overlapping TIFF accepted!")
+
+        // Brightfield names with -raw MUST be rejected as luminescence
+        for bfRawName in [
+            "X-In vivo brightfield[1]-raw[100,300].tif",
+            "Mouse_brightfield-raw.tif",
+            "Test_brightfield-raw16.tif",
+            "Test_brightfield-raw[1].tif",
+            "Test_brightfield-raw[100, 300].tif",
+        ] {
+            let u = dir.appendingPathComponent(bfRawName)
+            try fullTIFF.write(to: u)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: u)) == nil, "Brightfield -raw accepted as luminescence: \(bfRawName)")
+        }
+
+        // Overlapping TIFF strips (partial & full overlap) MUST be rejected; normal adjacent strips MUST pass
+        func makeTwoStripTIFF(offset0: UInt32, offset1: UInt32) -> Data {
+            var bytes = Data()
+            func short(_ n: UInt16) { withUnsafeBytes(of: n.littleEndian) { bytes.append(contentsOf: $0) } }
+            func long(_ n: UInt32) { withUnsafeBytes(of: n.littleEndian) { bytes.append(contentsOf: $0) } }
+            short(0x4949); short(42); long(8)
+            // IFD at offset 8: 11 entries -> 2 + 11*12 + 4 = 138 bytes (8..<146)
+            // StripOffsets array (8 bytes) at 146..<154, StripByteCounts array (8 bytes) at 154..<162
+            // Pixel data starts at 162: 4 UInt16 = 8 bytes (162..<170)
+            let tags: [(UInt16, UInt16, UInt32, UInt32)] = [
+                (256, 3, 1, 2), (257, 3, 1, 2), (258, 3, 1, 16), (259, 3, 1, 1),
+                (262, 3, 1, 1), (273, 4, 2, 146), (277, 3, 1, 1), (278, 3, 1, 1),
+                (279, 4, 2, 154), (284, 3, 1, 1), (339, 3, 1, 1),
+            ]
+            short(UInt16(tags.count))
+            for (tag, type, count, val) in tags { short(tag); short(type); long(count); long(val) }
+            long(0)
+            long(offset0); long(offset1)
+            long(4); long(4)
+            for px: UInt16 in [101, 102, 201, 202] { short(px) }
+            return bytes
+        }
+        let adjacentURL = dir.appendingPathComponent("strips-adjacent.tif")
+        try makeTwoStripTIFF(offset0: 162, offset1: 166).write(to: adjacentURL)
+        let adjSample = try BLT2Parser.parseTIFFPair(rawURL: adjacentURL)
+        try require(adjSample.luminescence == [101, 102, 201, 202], "Valid adjacent strips failed: \(adjSample.luminescence)")
+        for (name, o1) in [("strips-partial-overlap.tif", UInt32(164)), ("strips-full-overlap.tif", UInt32(162))] {
+            let u = dir.appendingPathComponent(name)
+            try makeTwoStripTIFF(offset0: 162, offset1: o1).write(to: u)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: u)) == nil, "Overlapping TIFF strips accepted: \(name)")
+        }
+
+        // Luminescence-only export MUST NOT collide with existing .tiff brightfield and mispair on re-import
+        let staleBFDir = dir.appendingPathComponent("stale-tiff-bf", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleBFDir, withIntermediateDirectories: false)
+        try Exporter.writeRaw16TIFF(
+            pixels: [UInt16](repeating: 777, count: 32 * 32), width: 32, height: 32,
+            to: staleBFDir.appendingPathComponent("Case_brightfield_raw16.tiff")
+        )
+        let lumOnlyCase = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("Case.tif"), sourceFormat: "TIFF",
+            displayName: "Case", modelName: "TIFF", serialNumber: "", softwareVersion: "",
+            width: 32, height: 32, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [UInt16](repeating: 1400, count: 32 * 32),
+            lumNativeMin: 100, lumNativeMax: 2000, lumActualMin: 1400, lumActualMax: 1400,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        var rawOnlyOpts = Exporter.BatchExportOptions()
+        rawOnlyOpts.exportOverlay = false; rawOnlyOpts.exportCutout = false
+        rawOnlyOpts.exportGrid = false; rawOnlyOpts.exportColorbar = false
+        rawOnlyOpts.exportMetadataCSV = true; rawOnlyOpts.exportRaw16TIFF = true
+        _ = try Exporter.batchExport(
+            samples: [lumOnlyCase], settings: RenderSettings(), roisBySample: [:], sharedROI: nil,
+            options: rawOnlyOpts, to: staleBFDir
+        )
+        let exportedCase2 = staleBFDir.appendingPathComponent("Case_2_luminescence_raw16.tif")
+        try require(FileManager.default.fileExists(atPath: exportedCase2.path), "Did not avoid colliding with existing .tiff brightfield")
+        let reimportedCase2 = try BLT2Parser.parseTIFFPair(rawURL: exportedCase2)
+        try require(reimportedCase2.brightfield == nil, "Exported luminescence-only sample mispaired with stale .tiff brightfield!")
+
+        // Truncated 8-bit RGB display brightfield MUST NOT be paired into overlay
+        let pairDir = dir.appendingPathComponent("trunc-bf-pair", isDirectory: true)
+        try FileManager.default.createDirectory(at: pairDir, withIntermediateDirectories: false)
+        let lum32 = pairDir.appendingPathComponent("Pair_luminescence_raw16.tif")
+        let bf32 = pairDir.appendingPathComponent("Pair_brightfield_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: [UInt16](repeating: 1200, count: 32 * 32), width: 32, height: 32, to: lum32)
+        // Truncated 8-bit RGB (needs 3072 bytes, only has 1000 bytes)
+        try makeCustomTIFF(width: 32, height: 32, bits: 8, photometric: 2, spp: 3, payload: Data(repeating: 0x80, count: 1000)).write(to: bf32)
+        let parsedTruncBF = try BLT2Parser.parseTIFFPair(rawURL: lum32)
+        try require(parsedTruncBF.brightfield == nil, "Truncated 8-bit RGB brightfield was paired!")
+
+        // 00_Colorbar_luminescence_raw16.tif MUST NOT be filtered out by folder scan
+        let rawPrefixDir = dir.appendingPathComponent("raw-prefix-scan", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawPrefixDir, withIntermediateDirectories: false)
+        try fullTIFF.write(to: rawPrefixDir.appendingPathComponent("00_Colorbar_luminescence_raw16.tif"))
+        try fullTIFF.write(to: rawPrefixDir.appendingPathComponent("00_Figure_Grid_luminescence_raw16.tif"))
+        let (prefScanned, prefErrs) = BLT2Parser.discoverAndLoad(urls: [rawPrefixDir])
+        try require(prefScanned.count == 2 && prefErrs.isEmpty, "Valid 00_*_luminescence_raw16.tif filtered out by scan")
+
+        // Narrow scientific ticks MUST NOT distort span 1 into 1000 (15499-15500 -> exact 1.5499×10⁴ - 1.5500×10⁴)
+        for (lo, hi) in [(15499.0, 15500.0), (12500.0, 12501.0)] {
+            for isLog in [false, true] {
+                let ticks = ImageRenderer.tickPositionsAndLabels(
+                    lo: lo, hi: hi, useLogScale: isLog, scientific: true, requestedTicks: 5)
+                try require(ticks.count >= 2, "Missing narrow sci ticks")
+                try require(ticks.first!.label != "1.5×10⁴" && ticks.first!.label != "1.2×10⁴",
+                            "Narrow sci tick distorted span by 1000x: \(ticks)")
+            }
+        }
+
+        // O(1) roiHasAnySampledPixel matches computeROIStats != nil
+        for rect in [
+            CGRect(x: 0, y: 0, width: 10, height: 10),
+            CGRect(x: 319.6, y: 319.6, width: 10, height: 10),
+            CGRect(x: 10.6, y: 10.6, width: 0.3, height: 0.3),
+            CGRect(x: 10.2, y: 10.2, width: 0.6, height: 0.6),
+            CGRect(x: -50, y: -50, width: 20, height: 20),
+            CGRect(x: 100, y: 100, width: 2, height: 2),
+        ] {
+            for shape: ROIShape in [.rectangle, .ellipse] {
+                let r = ROIRegion(shape: shape, pixelRect: rect)
+                let fast = ImageRenderer.roiHasAnySampledPixel(width: sample.width, height: sample.height, roi: r)
+                let full = ImageRenderer.computeROIStats(sample: sample, roi: r, settings: RenderSettings()) != nil
+                try require(fast == full, "roiHasAnySampledPixel mismatch for \(shape) \(rect): fast=\(fast) full=\(full)")
+            }
+        }
+
+        // Concurrent collision mid-batch MUST keep raw16 luminescence+brightfield+CSV under ONE unified base name!
+        let concurrentDir = dir.appendingPathComponent("concurrent-group", isDirectory: true)
+        try FileManager.default.createDirectory(at: concurrentDir, withIntermediateDirectories: false)
+        let sSecond = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("Second.blt2"), sourceFormat: "BLT2",
+            displayName: "Mouse", modelName: "GV6000 Plus", serialNumber: "", softwareVersion: "",
+            width: 32, height: 32, brightfield: [UInt16](repeating: 99, count: 32 * 32),
+            bfNativeMin: 0, bfNativeMax: 1000, luminescence: [UInt16](repeating: 1500, count: 32 * 32),
+            lumNativeMin: 100, lumNativeMax: 2000, lumActualMin: 1500, lumActualMax: 1500,
+            exposureMs: 1000, bfExposureMs: 50
+        )
+        let sFirst = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("First.blt2"), sourceFormat: "BLT2",
+            displayName: "First", modelName: "GV6000 Plus", serialNumber: "", softwareVersion: "",
+            width: 32, height: 32, brightfield: [UInt16](repeating: 55, count: 32 * 32),
+            bfNativeMin: 0, bfNativeMax: 1000, luminescence: [UInt16](repeating: 1200, count: 32 * 32),
+            lumNativeMin: 100, lumNativeMax: 2000, lumActualMin: 1200, lumActualMax: 1200,
+            exposureMs: 1000, bfExposureMs: 50
+        )
+        var concOpts = Exporter.BatchExportOptions()
+        concOpts.exportOverlay = false
+        concOpts.exportCutout = false
+        concOpts.exportGrid = false
+        concOpts.exportColorbar = false
+        concOpts.exportRaw16TIFF = true
+        concOpts.exportMetadataCSV = true
+        let concRes = try Exporter.batchExportWithProgress(
+            samples: [sFirst, sSecond], settings: RenderSettings(), roisBySample: [:], sharedROI: nil,
+            options: concOpts, to: concurrentDir, isCancelled: { false },
+            onProgress: { done, _ in
+                if done == 1 {
+                    // Simulate external process dropping a colliding brightfield right before Mouse commits!
+                    let intruder = concurrentDir.appendingPathComponent("Mouse_brightfield_raw16.tif")
+                    try? Exporter.writeRaw16TIFF(pixels: [UInt16](repeating: 666, count: 32 * 32), width: 32, height: 32, to: intruder)
+                }
+            }
+        )
+        try require(!concRes.cancelled && concRes.written == 5, "Concurrent group export count: \(concRes)")
+        let concCSV = try String(contentsOf: concurrentDir.appendingPathComponent("00_Scale_Metadata.csv"), encoding: .utf8)
+        try require(concCSV.contains("\"Mouse_2\","), "CSV ExportBaseName did not reflect atomic group rename: \(concCSV)")
+        let reimportedMouse = try BLT2Parser.parseTIFFPair(rawURL: concurrentDir.appendingPathComponent("Mouse_2_luminescence_raw16.tif"))
+        try require(reimportedMouse.brightfield?.first == 99, "Concurrent rename mispaired brightfield!")
+        // Ensure zero hidden temp files remain
+        let leftoverTmps = try FileManager.default.contentsOfDirectory(atPath: concurrentDir.path).filter { $0.hasPrefix(".openblt2-tmp-") }
+        try require(leftoverTmps.isEmpty, "Leftover temp files found: \(leftoverTmps)")
+
+        // Post-encode cancellation on last single item MUST return cancelled:true, written:0 with zero files!
+        let lastCancelDir = dir.appendingPathComponent("last-cancel", isDirectory: true)
+        try FileManager.default.createDirectory(at: lastCancelDir, withIntermediateDirectories: false)
+        var singleOnlyOpts = Exporter.BatchExportOptions()
+        singleOnlyOpts.exportOverlay = true
+        singleOnlyOpts.exportCutout = false
+        singleOnlyOpts.exportGrid = false
+        singleOnlyOpts.exportColorbar = false
+        singleOnlyOpts.exportMetadataCSV = false
+        var cancelPoll = 0
+        let lastCancelRes = try Exporter.batchExportWithProgress(
+            samples: [sFirst], settings: RenderSettings(), roisBySample: [:], sharedROI: nil,
+            options: singleOnlyOpts, to: lastCancelDir,
+            isCancelled: {
+                cancelPoll += 1
+                // Cancel AFTER renderSample (poll 3) before commit!
+                return cancelPoll >= 3
+            },
+            onProgress: nil
+        )
+        try require(lastCancelRes.cancelled && lastCancelRes.written == 0, "Post-render cancel failed: \(lastCancelRes)")
+        let lastCancelFiles = try FileManager.default.contentsOfDirectory(atPath: lastCancelDir.path)
+        try require(lastCancelFiles.isEmpty, "Cancelled last export left files behind: \(lastCancelFiles)")
+
+        print("11) Hardened TIFF IFD/compressed/overlap, -raw BF filter, narrow sci ticks, O(1) ROI, atomic group export and post-encode cancel passed")
     }
 }

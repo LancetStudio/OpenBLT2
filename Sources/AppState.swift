@@ -4,16 +4,31 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum WorkspaceViewMode: String, CaseIterable, Identifiable {
-    case single = "单图"
-    case grid = "拼图"
+    case single
+    case grid
     var id: String { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .single: return L10n.tr("单图")
+        case .grid: return L10n.tr("拼图")
+        }
+    }
 }
 
 enum InspectorTab: String, CaseIterable, Identifiable {
-    case scale = "标尺配色"
-    case roi = "定量"
-    case export = "裁切导出"
+    case scale
+    case roi
+    case export
     var id: String { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .scale: return L10n.tr("标尺配色")
+        case .roi: return L10n.tr("定量")
+        case .export: return L10n.tr("裁切导出")
+        }
+    }
 }
 
 struct HoverReadout: Equatable, Sendable {
@@ -42,6 +57,38 @@ struct RenderedFrame {
 
 @MainActor
 final class AppState: ObservableObject {
+    enum UndoAction: Equatable {
+        case reorderSamples
+        case sortByName
+        case sortByPeak
+        case reverseOrder
+        case clearROI
+        case adjustROI
+        case enableSharedROI
+        case disableSharedROI
+        case replaceSharedROI
+        case crop
+
+        var localizedTitle: String {
+            switch self {
+            case .reorderSamples: return L10n.tr("调整样本顺序")
+            case .sortByName: return L10n.tr("按名称排序")
+            case .sortByPeak: return L10n.tr("按峰值排序")
+            case .reverseOrder: return L10n.tr("反转样本顺序")
+            case .clearROI: return L10n.tr("清除 ROI")
+            case .adjustROI: return L10n.tr("调整 ROI")
+            case .enableSharedROI: return L10n.tr("启用共用 ROI")
+            case .disableSharedROI: return L10n.tr("关闭共用 ROI")
+            case .replaceSharedROI: return L10n.tr("替换共用 ROI")
+            case .crop: return L10n.tr("裁切")
+            }
+        }
+    }
+
+    enum ROIAxis {
+        case x, y, width, height
+    }
+
     private struct WorkspaceSnapshot: Equatable {
         let sampleOrder: [UUID]
         let crop: ImageCrop
@@ -51,7 +98,7 @@ final class AppState: ObservableObject {
     }
 
     private struct UndoEntry {
-        let actionName: String
+        let action: UndoAction
         let snapshot: WorkspaceSnapshot
     }
 
@@ -96,9 +143,21 @@ final class AppState: ObservableObject {
         }
     }
     private var tabBeforeCrop: InspectorTab? = nil
+    @Published var appLanguage: AppLanguage = L10n.currentLanguage
     @Published var statusBanner: String? = nil
-    @Published var alertTitle: String = "提示"
+    @Published var alertTitle: String = L10n.tr("提示")
     @Published var errorMessage: String? = nil
+
+    var effectiveLocale: Locale {
+        L10n.effectiveLocale(for: appLanguage)
+    }
+
+    func setAppLanguage(_ language: AppLanguage) {
+        L10n.setLanguage(language)
+        appLanguage = language
+        statusBanner = nil
+        scheduleColorbarRender(debounceMs: 0)
+    }
 
     let hover = HoverState()
 
@@ -154,17 +213,18 @@ final class AppState: ObservableObject {
     @Published var gridImages: [UUID: CGImage] = [:]
 
     private var singleRenderTask: Task<Void, Never>? = nil
+    private var colorbarRenderTask: Task<Void, Never>? = nil
     private var gridRenderTask: Task<Void, Never>? = nil
     private var batchExportTask: Task<Void, Never>? = nil
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
-    var undoActionName: String? { undoStack.last?.actionName }
-    var redoActionName: String? { redoStack.last?.actionName }
+    var undoActionName: String? { undoStack.last?.action.localizedTitle }
+    var redoActionName: String? { redoStack.last?.action.localizedTitle }
 
     var minimumWindowWidth: CGFloat {
         if samples.isEmpty { return 520 }
-        return 480 + (sidebarVisible ? 190 : 0) + (inspectorVisible ? 290 : 0)
+        return 500 + (sidebarVisible ? 204 : 0) + (inspectorVisible ? 290 : 0)
     }
 
     var activeSample: BLT2Sample? {
@@ -180,6 +240,21 @@ final class AppState: ObservableObject {
 
     var selectionHasBrightfield: Bool {
         !selectedSampleIDs.isEmpty && selectedSamples.allSatisfy { $0.brightfield != nil }
+    }
+
+    var selectionHasMixedBrightfield: Bool {
+        !selectedSampleIDs.isEmpty
+            && !selectionHasBrightfield
+            && selectedSamples.contains { $0.brightfield != nil }
+    }
+
+    var selectionHasAnyValidROI: Bool {
+        let targets = selectedSamples
+        guard !targets.isEmpty else { return false }
+        return targets.contains { s in
+            let roi = shareROIAcrossSamples ? sharedROI : roisBySample[s.id]
+            return roi.map { ImageRenderer.roiHasAnySampledPixel(width: s.width, height: s.height, roi: $0) } ?? false
+        }
     }
 
     var canDisplayBrightfield: Bool {
@@ -252,14 +327,63 @@ final class AppState: ObservableObject {
         )
     }
 
-    private func recordUndo(actionName: String) {
+    private func recordUndo(action: UndoAction) {
         let snap = currentSnapshot()
         if undoStack.last?.snapshot == snap { return }
-        undoStack.append(UndoEntry(actionName: actionName, snapshot: snap))
+        undoStack.append(UndoEntry(action: action, snapshot: snap))
         if undoStack.count > maxUndoDepth {
             undoStack.removeFirst(undoStack.count - maxUndoDepth)
         }
         redoStack.removeAll()
+    }
+
+    private func pruneUndoHistory(removingROIFor sampleID: UUID, removeFromOrder: Bool) {
+        let liveIDs = samples.map(\.id)
+        let liveSet = Set(liveIDs)
+
+        func normalizedOrder(_ stored: [UUID]) -> [UUID] {
+            var reordered = stored.filter { id in
+                liveSet.contains(id) && (!removeFromOrder || id != sampleID)
+            }
+            let seen = Set(reordered)
+            reordered.append(contentsOf: liveIDs.filter { !seen.contains($0) })
+            return reordered
+        }
+
+        func transform(_ entries: [UndoEntry]) -> [UndoEntry] {
+            var out: [UndoEntry] = []
+            for entry in entries {
+                var rois = entry.snapshot.roisBySample
+                rois.removeValue(forKey: sampleID)
+                let cleaned = WorkspaceSnapshot(
+                    sampleOrder: normalizedOrder(entry.snapshot.sampleOrder),
+                    crop: entry.snapshot.crop,
+                    roisBySample: rois,
+                    sharedROI: entry.snapshot.sharedROI,
+                    shareROIAcrossSamples: entry.snapshot.shareROIAcrossSamples
+                )
+                if out.last?.snapshot == cleaned {
+                    // Keep the later entry's action label since it represents the actual transition out of this state.
+                    out[out.count - 1] = UndoEntry(action: entry.action, snapshot: cleaned)
+                } else {
+                    out.append(UndoEntry(action: entry.action, snapshot: cleaned))
+                }
+            }
+            return out
+        }
+
+        let live = currentSnapshot()
+        var nextUndo = transform(undoStack)
+        while nextUndo.last?.snapshot == live {
+            nextUndo.removeLast()
+        }
+        undoStack = nextUndo
+
+        var nextRedo = transform(redoStack)
+        while nextRedo.last?.snapshot == live {
+            nextRedo.removeLast()
+        }
+        redoStack = nextRedo
     }
 
     private func applySnapshot(_ snap: WorkspaceSnapshot) {
@@ -285,7 +409,7 @@ final class AppState: ObservableObject {
         var next = samples
         next.move(fromOffsets: source, toOffset: destination)
         guard next.map(\.id) != samples.map(\.id) else { return }
-        recordUndo(actionName: "调整样本顺序")
+        recordUndo(action: .reorderSamples)
         samples = next
     }
 
@@ -301,7 +425,7 @@ final class AppState: ObservableObject {
         else { return }
         let target = idx + delta
         guard target >= 0, target < samples.count, target != idx else { return }
-        recordUndo(actionName: "调整样本顺序")
+        recordUndo(action: .reorderSamples)
         let item = samples.remove(at: idx)
         samples.insert(item, at: target)
     }
@@ -312,7 +436,7 @@ final class AppState: ObservableObject {
         else { return }
         let target = top ? 0 : samples.count - 1
         guard target != idx else { return }
-        recordUndo(actionName: "调整样本顺序")
+        recordUndo(action: .reorderSamples)
         let item = samples.remove(at: idx)
         samples.insert(item, at: target)
     }
@@ -323,9 +447,9 @@ final class AppState: ObservableObject {
             $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
         }
         guard sorted.map(\.id) != samples.map(\.id) else { return }
-        recordUndo(actionName: "按名称排序")
+        recordUndo(action: .sortByName)
         samples = sorted
-        statusBanner = "已按名称排序样本"
+        statusBanner = L10n.tr("已按名称排序样本")
     }
 
     func sortSamplesByPeak() {
@@ -335,36 +459,36 @@ final class AppState: ObservableObject {
             return $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending
         }
         guard sorted.map(\.id) != samples.map(\.id) else { return }
-        recordUndo(actionName: "按峰值排序")
+        recordUndo(action: .sortByPeak)
         samples = sorted
-        statusBanner = "已按发光峰值从高到低排序"
+        statusBanner = L10n.tr("已按发光峰值从高到低排序")
     }
 
     func reverseSamplesOrder() {
         guard canWork, !isBusy, !isCropping, samples.count > 1 else { return }
-        recordUndo(actionName: "反转样本顺序")
+        recordUndo(action: .reverseOrder)
         samples.reverse()
-        statusBanner = "已反转样本顺序"
+        statusBanner = L10n.tr("已反转样本顺序")
     }
 
     func undo() {
         guard canWork, !isBusy, !isCropping, let entry = undoStack.popLast() else { return }
-        redoStack.append(UndoEntry(actionName: entry.actionName, snapshot: currentSnapshot()))
+        redoStack.append(UndoEntry(action: entry.action, snapshot: currentSnapshot()))
         applySnapshot(entry.snapshot)
-        statusBanner = "已撤销：\(entry.actionName)"
+        statusBanner = L10n.fmt("已撤销：%@", entry.action.localizedTitle)
     }
 
     func redo() {
         guard canWork, !isBusy, !isCropping, let entry = redoStack.popLast() else { return }
-        undoStack.append(UndoEntry(actionName: entry.actionName, snapshot: currentSnapshot()))
+        undoStack.append(UndoEntry(action: entry.action, snapshot: currentSnapshot()))
         applySnapshot(entry.snapshot)
-        statusBanner = "已重做：\(entry.actionName)"
+        statusBanner = L10n.fmt("已重做：%@", entry.action.localizedTitle)
     }
 
     func setActiveROI(_ roi: ROIRegion?, recordUndo undo: Bool = true) {
         guard canWork, roi != activeROI else { return }
         if undo {
-            recordUndo(actionName: roi == nil ? "清除 ROI" : "调整 ROI")
+            recordUndo(action: roi == nil ? .clearROI : .adjustROI)
         }
         if shareROIAcrossSamples {
             sharedROI = roi
@@ -381,7 +505,7 @@ final class AppState: ObservableObject {
     /// Preserve an existing shared ROI when re-enabling sharing; only seed it when none exists yet.
     func setShareROIAcrossSamples(_ shared: Bool) {
         guard canWork, shared != shareROIAcrossSamples else { return }
-        recordUndo(actionName: shared ? "启用共用 ROI" : "关闭共用 ROI")
+        recordUndo(action: shared ? .enableSharedROI : .disableSharedROI)
         if shared, sharedROI == nil {
             sharedROI = activeSamplePerSampleROI
         }
@@ -391,11 +515,11 @@ final class AppState: ObservableObject {
 
     func replaceSharedROIWithActive() {
         guard canWork, let local = activeSamplePerSampleROI else { return }
-        recordUndo(actionName: "替换共用 ROI")
+        recordUndo(action: .replaceSharedROI)
         sharedROI = local
         shareROIAcrossSamples = true
         roiCache = nil
-        statusBanner = "已用当前样本的 ROI 替换共用 ROI"
+        statusBanner = L10n.tr("已用当前样本的 ROI 替换共用 ROI")
     }
 
     static func translateROI(_ roi: ROIRegion, dx: Int, dy: Int, width: Int, height: Int) -> ROIRegion {
@@ -406,8 +530,15 @@ final class AppState: ObservableObject {
         let maxDX = Int(floor(w - rect.maxX))
         let minDY = Int(ceil(-rect.minY))
         let maxDY = Int(floor(h - rect.maxY))
-        let clampedDX: Int = minDX <= maxDX ? min(max(dx, minDX), maxDX) : 0
-        let clampedDY: Int = minDY <= maxDY ? min(max(dy, minDY), maxDY) : 0
+        func clampDelta(_ delta: Int, minBound: Int, maxBound: Int) -> Int {
+            guard delta != 0, minBound <= maxBound else { return 0 }
+            // Preserve out-of-bounds mixed-resolution shared ROIs instead of jumping on zero/unrelated axis motion.
+            let lo = min(0, minBound)
+            let hi = max(0, maxBound)
+            return min(max(delta, lo), hi)
+        }
+        let clampedDX = clampDelta(dx, minBound: minDX, maxBound: maxDX)
+        let clampedDY = clampDelta(dy, minBound: minDY, maxBound: maxDY)
         let shifted = CGRect(
             x: rect.minX + CGFloat(clampedDX),
             y: rect.minY + CGFloat(clampedDY),
@@ -415,6 +546,82 @@ final class AppState: ObservableObject {
             height: rect.height
         )
         return ROIRegion(shape: roi.shape, pixelRect: shifted)
+    }
+
+    func createDefaultROI(_ shape: ROIShape) {
+        guard canWork, !isBusy, !isCropping, shape != .none, let sample = activeSample else { return }
+        let crop = settings.cropPixelRect(width: sample.width, height: sample.height)
+        let rw = min(crop.w, max(min(4, crop.w), Int((Double(crop.w) * 0.30).rounded())))
+        let rh = min(crop.h, max(min(4, crop.h), Int((Double(crop.h) * 0.30).rounded())))
+        let rx = crop.x0 + max(0, (crop.w - rw) / 2)
+        let ry = crop.y0 + max(0, (crop.h - rh) / 2)
+        activeTool = shape
+        setActiveROI(ROIRegion(shape: shape, pixelRect: CGRect(x: rx, y: ry, width: rw, height: rh)))
+    }
+
+    func nudgeActiveROI(dx: Int, dy: Int) {
+        guard canWork, !isBusy, !isCropping, let sample = activeSample, let roi = activeROI else { return }
+        let moved = Self.translateROI(roi, dx: dx, dy: dy, width: sample.width, height: sample.height)
+        setActiveROI(moved)
+    }
+
+    /// Updates only the edited ROI axis while preserving untouched components and their fractional precision
+    /// (preventing mixed-resolution shared ROIs from jumping on the unedited axis).
+    func updateActiveROICoordinate(_ axis: ROIAxis, to value: Int) {
+        guard canWork, !isBusy, !isCropping, let sample = activeSample, let roi = activeROI else { return }
+        let r = roi.pixelRect.standardized
+        var nextX = r.minX
+        var nextY = r.minY
+        var nextW = r.width
+        var nextH = r.height
+        let maxW = max(2, shareROIAcrossSamples ? max(sample.width, Int(ceil(r.maxX))) : sample.width)
+        let maxH = max(2, shareROIAcrossSamples ? max(sample.height, Int(ceil(r.maxY))) : sample.height)
+        switch axis {
+        case .x:
+            let limit = max(0, sample.width - max(2, Int(r.width.rounded())))
+            nextX = CGFloat(min(max(value, 0), shareROIAcrossSamples ? max(limit, Int(r.minX.rounded())) : limit))
+        case .y:
+            let limit = max(0, sample.height - max(2, Int(r.height.rounded())))
+            nextY = CGFloat(min(max(value, 0), shareROIAcrossSamples ? max(limit, Int(r.minY.rounded())) : limit))
+        case .width:
+            let clampedW = CGFloat(min(max(value, 2), maxW))
+            nextW = clampedW
+            if !shareROIAcrossSamples && nextX + nextW > CGFloat(sample.width) {
+                nextX = max(0, CGFloat(sample.width) - nextW)
+            }
+        case .height:
+            let clampedH = CGFloat(min(max(value, 2), maxH))
+            nextH = clampedH
+            if !shareROIAcrossSamples && nextY + nextH > CGFloat(sample.height) {
+                nextY = max(0, CGFloat(sample.height) - nextH)
+            }
+        }
+        let next = ROIRegion(
+            shape: roi.shape,
+            pixelRect: CGRect(x: nextX, y: nextY, width: nextW, height: nextH)
+        )
+        if !shareROIAcrossSamples {
+            guard ImageRenderer.roiHasAnySampledPixel(width: sample.width, height: sample.height, roi: next) else {
+                return
+            }
+        }
+        setActiveROI(next)
+    }
+
+    func updateActiveROIRect(x: Int, y: Int, width: Int, height: Int) {
+        guard canWork, !isBusy, !isCropping, let sample = activeSample, let roi = activeROI else { return }
+        let clampedW = min(max(width, 2), sample.width)
+        let clampedH = min(max(height, 2), sample.height)
+        let clampedX = min(max(x, 0), max(0, sample.width - clampedW))
+        let clampedY = min(max(y, 0), max(0, sample.height - clampedH))
+        let next = ROIRegion(
+            shape: roi.shape,
+            pixelRect: CGRect(x: clampedX, y: clampedY, width: clampedW, height: clampedH)
+        )
+        guard ImageRenderer.roiHasAnySampledPixel(width: sample.width, height: sample.height, roi: next) else {
+            return
+        }
+        setActiveROI(next)
     }
 
     private var roiCache: (UUID, ROIRegion, Double, ROIStats?)?
@@ -435,13 +642,13 @@ final class AppState: ObservableObject {
         let crop = settings.cropPixelRect(width: sample.width, height: sample.height)
         let cropRect = CGRect(x: crop.x0, y: crop.y0, width: crop.w, height: crop.h)
         if !rect.intersects(cropRect) {
-            notes.append("在裁切范围外")
+            notes.append(L10n.tr("在裁切范围外"))
         } else if !cropRect.contains(rect) {
-            notes.append("部分在裁切范围外")
+            notes.append(L10n.tr("部分在裁切范围外"))
         }
         let imgRect = CGRect(x: 0, y: 0, width: sample.width, height: sample.height)
-        if !imgRect.contains(rect) {
-            notes.append("超出当前图像边界，仅统计图内像素")
+        if !imgRect.contains(rect) && imgRect.intersects(rect) {
+            notes.append(L10n.tr("超出当前图像边界，仅统计图内像素"))
         }
         return notes
     }
@@ -492,7 +699,7 @@ final class AppState: ObservableObject {
         if isBusy || isCropping {
             pendingURLs.append(contentsOf: urls)
             if isCropping && !isBusy {
-                statusBanner = "完成或取消裁切后将自动导入新文件"
+                statusBanner = L10n.tr("完成或取消裁切后将自动导入新文件")
             }
             return
         }
@@ -500,7 +707,7 @@ final class AppState: ObservableObject {
         isBusy = true
         busyProgress = nil
         canCancelBusy = false
-        busyLabel = "正在解析文件…"
+        busyLabel = L10n.tr("正在解析文件…")
 
         let existing = Dictionary(uniqueKeysWithValues: samples.map { ($0.url.standardizedFileURL.path, $0) })
         Task.detached(priority: .userInitiated) {
@@ -522,16 +729,16 @@ final class AppState: ObservableObject {
             if !messages.isEmpty {
                 var body = messages.prefix(5).joined(separator: "\n")
                 if messages.count > 5 {
-                    body += "\n…另有 \(messages.count - 5) 条未显示"
+                    body += "\n" + L10n.fmt("…另有 %lld 条未显示", messages.count - 5)
                 }
                 presentAlert(
-                    title: loaded.isEmpty ? "无法导入文件" : "部分样本未能导入",
-                    message: "共 \(messages.count) 条提示：\n" + body
+                    title: loaded.isEmpty ? L10n.tr("无法导入文件") : L10n.tr("部分样本未能导入"),
+                    message: L10n.fmt("共 %lld 条提示：\n%@", messages.count, body)
                 )
             }
         }
         guard let first = loaded.first else {
-            statusBanner = errors.isEmpty ? "未找到 .blt2 或 16 位原始 TIFF 文件" : nil
+            statusBanner = errors.isEmpty ? L10n.tr("未找到 .blt2 或 16 位原始 TIFF 文件") : nil
             return
         }
         let indices = Dictionary(uniqueKeysWithValues: samples.indices.map { (samples[$0].id, $0) })
@@ -542,12 +749,14 @@ final class AppState: ObservableObject {
         var selected = selectedSampleIDs
         var fresh: [BLT2Sample] = []
         var grid = gridImages
+        var resizedIDs: [UUID] = []
         for sample in loaded {
             if let index = indices[sample.id] {
                 let old = updated[index]
                 if old.width != sample.width || old.height != sample.height {
+                    resizedIDs.append(sample.id)
                     if roisBySample.removeValue(forKey: sample.id) != nil {
-                        messages.append("\(sample.displayName)：图像尺寸已改变，已清除原有单图 ROI。")
+                        messages.append(L10n.fmt("%@：图像尺寸已改变，已清除原有单图 ROI。", sample.displayName))
                     }
                 }
                 updated[index] = sample
@@ -565,6 +774,9 @@ final class AppState: ObservableObject {
         samples = updated + fresh
         selectedSampleIDs = selected
         activeSampleID = fresh.first?.id ?? first.id
+        for resizedID in resizedIDs {
+            pruneUndoHistory(removingROIFor: resizedID, removeFromOrder: false)
+        }
         if autoRange {
             settings.scaleMin = Double(samples.map(\.lumNativeMin).min() ?? 0)
             settings.scaleMax = Double(samples.map(\.lumNativeMax).max() ?? 65535)
@@ -573,28 +785,30 @@ final class AppState: ObservableObject {
         let refreshed = loaded.count - fresh.count
         var summary: String
         if fresh.count > 0 && refreshed > 0 {
-            summary = "新增 \(fresh.count) 个，重新读取 \(refreshed) 个，共 \(samples.count) 个样本"
+            summary = L10n.fmt("新增 %lld 个，重新读取 %lld 个，共 %lld 个样本", fresh.count, refreshed, samples.count)
         } else if fresh.count > 0 {
-            summary = "已导入 \(fresh.count) 个样本，共 \(samples.count) 个"
+            summary = L10n.fmt("已导入 %lld 个样本，共 %lld 个", fresh.count, samples.count)
         } else {
-            summary = "已重新读取 \(refreshed) 个样本，共 \(samples.count) 个"
+            summary = L10n.fmt("已重新读取 %lld 个样本，共 %lld 个", refreshed, samples.count)
         }
         if loaded.contains(where: { $0.brightfield == nil }) {
-            summary += "。部分样本无明场，请同时选择配对 TIFF 或打开所在文件夹。"
+            summary += L10n.tr("。部分样本无明场，请同时选择配对 TIFF 或打开所在文件夹。")
         }
         if loaded.contains(where: \.retainedBrightfield) {
-            summary += "。无法读取配对目录，发光数据未变的样本沿用已载入的明场。"
+            summary += L10n.tr("。无法读取配对目录，发光数据未变的样本沿用已载入的明场。")
         }
         statusBanner = summary
         scheduleSingleRender(debounceMs: 0)
-        scheduleColorbarRender()
+        scheduleColorbarRender(debounceMs: 0)
         scheduleGridRender(debounceMs: 0)
     }
 
     func presentOpenPanel(foldersOnly: Bool = false) {
         guard canWork, !isBusy, !isCropping else { return }
         let panel = NSOpenPanel()
-        panel.title = foldersOnly ? "选择实验文件夹" : "选择 .blt2 文件、16 位原始 TIFF 或实验文件夹"
+        panel.title = foldersOnly
+            ? L10n.tr("选择实验文件夹")
+            : L10n.tr("选择 .blt2 文件、16 位原始 TIFF 或实验文件夹")
         panel.canChooseFiles = !foldersOnly
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -605,7 +819,7 @@ final class AppState: ObservableObject {
     }
 
     func removeSample(_ id: UUID) {
-        guard canWork else { return }
+        guard canWork, !isBusy, !isCropping else { return }
         if samples.count == 1 && samples.first?.id == id {
             clearAllSamples()
             return
@@ -614,17 +828,20 @@ final class AppState: ObservableObject {
         selectedSampleIDs.remove(id)
         roisBySample.removeValue(forKey: id)
         gridImages.removeValue(forKey: id)
+        roiCache = nil
         if activeSampleID == id {
             activeSampleID = samples.first?.id
         }
+        pruneUndoHistory(removingROIFor: id, removeFromOrder: true)
         scheduleSingleRender(debounceMs: 0)
-        scheduleColorbarRender()
+        scheduleColorbarRender(debounceMs: 0)
         scheduleGridRender(debounceMs: 0)
     }
 
     func clearAllSamples() {
-        guard canWork else { return }
+        guard canWork, !isBusy, !isCropping else { return }
         singleRenderTask?.cancel()
+        colorbarRenderTask?.cancel()
         gridRenderTask?.cancel()
         batchExportTask?.cancel()
         samples.removeAll()
@@ -656,6 +873,7 @@ final class AppState: ObservableObject {
         } else {
             selectedSampleIDs = Set(samples.map { $0.id })
         }
+        scheduleColorbarRender(debounceMs: 0)
         scheduleGridRender(debounceMs: 0)
     }
 
@@ -708,6 +926,8 @@ final class AppState: ObservableObject {
         cropDraft = settings.crop
         inspectorVisible = true
         inspectorTab = .export
+        // Ensure CropCanvas renders the fresh full uncropped image even when entering from Grid view with crop == .full.
+        scheduleSingleRender(debounceMs: 0)
     }
 
     func openROIMeasurement() {
@@ -723,7 +943,7 @@ final class AppState: ObservableObject {
             cropDraft = crop
         } else {
             guard crop != settings.crop else { return }
-            recordUndo(actionName: "裁切")
+            recordUndo(action: .crop)
             settings.crop = crop
         }
     }
@@ -731,7 +951,7 @@ final class AppState: ObservableObject {
     func finishCrop(apply: Bool) {
         guard canWork, let cropDraft else { return }
         if apply, cropDraft != settings.crop {
-            recordUndo(actionName: "裁切")
+            recordUndo(action: .crop)
             settings.crop = cropDraft
         }
         let previousTab = tabBeforeCrop
@@ -745,23 +965,42 @@ final class AppState: ObservableObject {
         }
     }
 
-    func scheduleColorbarRender() {
+    func scheduleColorbarRender(debounceMs: UInt64 = 12) {
+        colorbarRenderTask?.cancel()
         var snap = displaySettings
         snap.sanitize()
         guard snap.displayMode != .brightfield else {
             colorbarCGImage = nil
             return
         }
-        guard let ref = (viewMode == .grid ? (selectedSamples.first ?? activeSample) : activeSample) else {
+        let ref: BLT2Sample?
+        if viewMode == .grid {
+            ref = selectedSamples.first
+        } else {
+            ref = activeSample
+        }
+        guard let ref else {
             colorbarCGImage = nil
             return
         }
         let (lo, hi) = snap.effectiveRange(for: ref)
-        colorbarCGImage = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snap, width: 220, height: 760)
+        colorbarRenderTask = Task.detached(priority: .userInitiated) {
+            if debounceMs > 0 {
+                try? await Task.sleep(nanoseconds: debounceMs * 1_000_000)
+            }
+            if Task.isCancelled { return }
+            let rendered = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snap, width: 220, height: 760)
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
+                self.colorbarCGImage = rendered
+            }
+        }
     }
 
     func scheduleSingleRender(debounceMs: UInt64 = 16) {
         singleRenderTask?.cancel()
+        guard viewMode == .single || isCropping else { return }
         guard let sample = activeSample else {
             activeRenderedFrame = nil
             return
@@ -840,8 +1079,8 @@ final class AppState: ObservableObject {
         let fmt = format ?? exportImageFormat
         let panel = NSSavePanel()
         panel.title = sample.brightfield != nil
-            ? "导出组合图（明场 + 发光 + 标尺，300 DPI \(fmt.rawValue)）"
-            : "导出组合图（发光 + 标尺，300 DPI \(fmt.rawValue)）"
+            ? L10n.fmt("导出组合图（明场 + 发光 + 标尺，300 DPI %@）", fmt.rawValue)
+            : L10n.fmt("导出组合图（发光 + 标尺，300 DPI %@）", fmt.rawValue)
         let suffix = sample.brightfield != nil ? "_overlay_with_scale" : "_luminescence_with_scale"
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
@@ -850,7 +1089,7 @@ final class AppState: ObservableObject {
         isBusy = true
         busyProgress = nil
         canCancelBusy = false
-        busyLabel = "正在导出组合图（\(fmt.rawValue)）…"
+        busyLabel = L10n.fmt("正在导出组合图（%@）…", fmt.rawValue)
         Task.detached(priority: .userInitiated) {
             do {
                 guard let finalImg = ImageRenderer.renderSampleWithColorbar(sample, settings: snap) else {
@@ -860,13 +1099,13 @@ final class AppState: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.statusBanner = "已导出组合图：\(url.lastPathComponent)"
+                    self.statusBanner = L10n.fmt("已导出组合图：%@", url.lastPathComponent)
                 }
             } catch {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.presentAlert(title: "导出失败", message: error.localizedDescription)
+                    self.presentAlert(title: L10n.tr("导出失败"), message: error.localizedDescription)
                 }
             }
         }
@@ -876,7 +1115,7 @@ final class AppState: ObservableObject {
         guard canWork, !isBusy, !isCropping else { return }
         guard let sample = activeSample else { return }
         guard !mode.requiresBrightfield || sample.brightfield != nil else {
-            presentAlert(title: "无法导出", message: ExportError.missingBrightfield.localizedDescription)
+            presentAlert(title: L10n.tr("无法导出"), message: ExportError.missingBrightfield.localizedDescription)
             return
         }
         var snap = settings
@@ -890,19 +1129,19 @@ final class AppState: ObservableObject {
         switch mode {
         case .brightfield:
             suffix = "_brightfield"
-            titleName = "明场图"
+            titleName = L10n.tr("明场图")
         case .luminescence:
             suffix = "_luminescence"
-            titleName = "发光图"
+            titleName = L10n.tr("发光图")
         case .cutout:
             suffix = "_cutout"
-            titleName = "透明发光层"
+            titleName = L10n.tr("透明发光层")
         case .overlay:
             suffix = "_overlay"
-            titleName = "叠图"
+            titleName = L10n.tr("叠图")
         }
         let panel = NSSavePanel()
-        panel.title = "导出\(titleName)（300 DPI \(fmt.rawValue)）"
+        panel.title = L10n.fmt("导出%@（300 DPI %@）", titleName, fmt.rawValue)
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
@@ -910,7 +1149,7 @@ final class AppState: ObservableObject {
         isBusy = true
         busyProgress = nil
         canCancelBusy = false
-        busyLabel = "正在导出\(titleName)（\(fmt.rawValue)）…"
+        busyLabel = L10n.fmt("正在导出%@（%@）…", titleName, fmt.rawValue)
         Task.detached(priority: .userInitiated) {
             do {
                 guard let finalImg = ImageRenderer.renderSample(sample, settings: snap) else {
@@ -920,63 +1159,13 @@ final class AppState: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.statusBanner = "已导出\(titleName)：\(url.lastPathComponent)"
+                    self.statusBanner = L10n.fmt("已导出%@：%@", titleName, url.lastPathComponent)
                 }
             } catch {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.presentAlert(title: "导出失败", message: error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    func exportCurrentImage(includeColorbar: Bool, format: ExportImageFormat? = nil) {
-        guard canWork, !isBusy, !isCropping else { return }
-        guard let sample = activeSample else { return }
-        var snap = currentImageSettings
-        snap.sanitize()
-        guard !includeColorbar || snap.displayMode != .brightfield else { return }
-        let fmt = format ?? exportImageFormat
-        let panel = NSSavePanel()
-        panel.title = includeColorbar
-            ? "导出当前图像 + 标尺（300 DPI \(fmt.rawValue)）"
-            : "导出当前图像（300 DPI \(fmt.rawValue)）"
-        let base: String
-        switch snap.displayMode {
-        case .cutout: base = "_cutout"
-        case .overlay: base = "_overlay"
-        case .brightfield: base = "_brightfield"
-        case .luminescence: base = "_luminescence"
-        }
-        let suffix = base + (includeColorbar && snap.displayMode != .brightfield ? "_with_scale" : "")
-        panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).\(fmt.fileExtension)"
-        panel.allowedContentTypes = [fmt.contentType]
-        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
-
-        isBusy = true
-        busyProgress = nil
-        canCancelBusy = false
-        busyLabel = "正在导出 \(fmt.rawValue)…"
-        Task.detached(priority: .userInitiated) {
-            do {
-                let img =
-                    includeColorbar
-                    ? ImageRenderer.renderSampleWithColorbar(sample, settings: snap)
-                    : ImageRenderer.renderSample(sample, settings: snap)
-                guard let finalImg = img else { throw ExportError.imageRenderFailed(sample.displayName) }
-                try Exporter.writeImage(finalImg, format: fmt, to: url)
-                await MainActor.run {
-                    self.isBusy = false
-                    self.busyLabel = ""
-                    self.statusBanner = "已导出：\(url.lastPathComponent)"
-                }
-            } catch {
-                await MainActor.run {
-                    self.isBusy = false
-                    self.busyLabel = ""
-                    self.presentAlert(title: "导出失败", message: error.localizedDescription)
+                    self.presentAlert(title: L10n.tr("导出失败"), message: error.localizedDescription)
                 }
             }
         }
@@ -990,20 +1179,34 @@ final class AppState: ObservableObject {
         let fmt = format ?? exportImageFormat
         let (lo, hi) = snap.effectiveRange(for: sample)
         let panel = NSSavePanel()
-        panel.title = "导出独立高清标尺（300 DPI \(fmt.rawValue)）"
-        panel.nameFieldStringValue = "Colorbar_\(Int(lo))-\(Int(hi))_\(snap.colormap.shortName).\(fmt.fileExtension)"
+        panel.title = L10n.fmt("导出独立高清标尺（300 DPI %@）", fmt.rawValue)
+        panel.nameFieldStringValue = "Colorbar_\(Int(lo))-\(Int(hi))_\(snap.colormap.csvIdentifier).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
 
-        do {
-            guard let img = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snap, width: 320, height: 1100)
-            else {
-                throw ExportError.imageRenderFailed("独立标尺")
+        isBusy = true
+        busyProgress = nil
+        canCancelBusy = false
+        busyLabel = L10n.fmt("正在导出高清标尺（%@）…", fmt.rawValue)
+        Task.detached(priority: .userInitiated) {
+            do {
+                guard let img = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snap, width: 320, height: 1100)
+                else {
+                    throw ExportError.imageRenderFailed(L10n.tr("独立标尺"))
+                }
+                try Exporter.writeImage(img, format: fmt, to: url)
+                await MainActor.run {
+                    self.isBusy = false
+                    self.busyLabel = ""
+                    self.statusBanner = L10n.fmt("已导出高清标尺：%@", url.lastPathComponent)
+                }
+            } catch {
+                await MainActor.run {
+                    self.isBusy = false
+                    self.busyLabel = ""
+                    self.presentAlert(title: L10n.tr("导出失败"), message: error.localizedDescription)
+                }
             }
-            try Exporter.writeImage(img, format: fmt, to: url)
-            statusBanner = "已导出高清标尺：\(url.lastPathComponent)"
-        } catch {
-            presentAlert(title: "导出失败", message: error.localizedDescription)
         }
     }
 
@@ -1011,7 +1214,7 @@ final class AppState: ObservableObject {
         guard canWork, !isBusy, !isCropping else { return }
         guard let sample = activeSample else { return }
         let panel = NSSavePanel()
-        panel.title = "导出无损 16 位原始发光 TIFF"
+        panel.title = L10n.tr("导出无损 16 位原始发光 TIFF")
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))_luminescence_raw16.tif"
         panel.allowedContentTypes = [.tiff]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
@@ -1019,7 +1222,7 @@ final class AppState: ObservableObject {
         isBusy = true
         busyProgress = nil
         canCancelBusy = false
-        busyLabel = "正在导出 16 位原始 TIFF…"
+        busyLabel = L10n.tr("正在导出 16 位原始 TIFF…")
         Task.detached(priority: .userInitiated) {
             do {
                 try Exporter.writeRaw16TIFF(
@@ -1027,13 +1230,13 @@ final class AppState: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.statusBanner = "已导出 16 位原始 TIFF：\(url.lastPathComponent)"
+                    self.statusBanner = L10n.fmt("已导出 16 位原始 TIFF：%@", url.lastPathComponent)
                 }
             } catch {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.presentAlert(title: "导出失败", message: error.localizedDescription)
+                    self.presentAlert(title: L10n.tr("导出失败"), message: error.localizedDescription)
                 }
             }
         }
@@ -1043,19 +1246,19 @@ final class AppState: ObservableObject {
         guard canWork, !isBusy, !isCropping else { return }
         let targets = selectedSamples
         guard !targets.isEmpty else {
-            presentAlert(title: "无法导出拼图", message: ExportError.noSamplesSelected.localizedDescription)
+            presentAlert(title: L10n.tr("无法导出拼图"), message: ExportError.noSamplesSelected.localizedDescription)
             return
         }
         var snap = displaySettings
         snap.sanitize()
         snap.useUnifiedScale = true
         guard !snap.displayMode.requiresBrightfield || selectionHasBrightfield else {
-            presentAlert(title: "无法导出拼图", message: ExportError.missingBrightfield.localizedDescription)
+            presentAlert(title: L10n.tr("无法导出拼图"), message: ExportError.missingBrightfield.localizedDescription)
             return
         }
         let fmt = format ?? exportImageFormat
         let panel = NSSavePanel()
-        panel.title = "导出多样本统一标尺拼图（300 DPI \(fmt.rawValue)）"
+        panel.title = L10n.fmt("导出多样本统一标尺拼图（300 DPI %@）", fmt.rawValue)
         panel.nameFieldStringValue = "Figure_Grid_\(targets.count)samples_\(Int(snap.scaleMin))-\(Int(snap.scaleMax)).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
@@ -1063,23 +1266,23 @@ final class AppState: ObservableObject {
         isBusy = true
         busyProgress = nil
         canCancelBusy = false
-        busyLabel = "正在渲染 \(targets.count) 个样本拼图…"
+        busyLabel = L10n.fmt("正在渲染 %lld 个样本拼图…", targets.count)
         Task.detached(priority: .userInitiated) {
             do {
                 guard let gridImg = ImageRenderer.renderFigureGrid(samples: targets, settings: snap) else {
-                    throw ExportError.imageRenderFailed("拼图")
+                    throw ExportError.imageRenderFailed(L10n.tr("拼图"))
                 }
                 try Exporter.writeImage(gridImg, format: fmt, to: url)
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.statusBanner = "已导出拼图：\(url.lastPathComponent)"
+                    self.statusBanner = L10n.fmt("已导出拼图：%@", url.lastPathComponent)
                 }
             } catch {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyLabel = ""
-                    self.presentAlert(title: "导出失败", message: error.localizedDescription)
+                    self.presentAlert(title: L10n.tr("导出失败"), message: error.localizedDescription)
                 }
             }
         }
@@ -1113,6 +1316,7 @@ final class AppState: ObservableObject {
             // Changing scale inside the sheet should not change unrelated output choices.
             options.imageFormat = batchOptions.imageFormat
             options.exportOverlay = batchOptions.exportOverlay
+            options.exportOverlayWithScale = batchOptions.exportOverlayWithScale
             options.exportLuminescence = batchOptions.exportLuminescence
             options.exportCutout = batchOptions.exportCutout
             options.exportBrightfield = batchOptions.exportBrightfield
@@ -1128,13 +1332,16 @@ final class AppState: ObservableObject {
             if options.gridDisplayMode.requiresBrightfield {
                 options.gridDisplayMode = displayMode == .cutout ? .cutout : .luminescence
             }
-            if !showBatchExportSheet && !hadSaved {
+            if !showBatchExportSheet && (!hadSaved || !options.hasOutput) {
                 options.exportLuminescence = true
             }
         }
         if !unified {
             options.exportGrid = false
             options.exportColorbar = false
+        }
+        if !showBatchExportSheet && !options.hasOutput {
+            options.exportLuminescence = true
         }
         batchOptions = options
     }
@@ -1143,22 +1350,22 @@ final class AppState: ObservableObject {
         guard canCancelBusy else { return }
         batchExportTask?.cancel()
         canCancelBusy = false
-        busyLabel = "正在取消批量导出…"
+        busyLabel = L10n.tr("正在取消批量导出…")
     }
 
     func runBatchExport() {
         guard canWork, !isBusy, !isCropping else { return }
         let targets = selectedSamples
         guard !targets.isEmpty else {
-            presentAlert(title: "无法批量导出", message: ExportError.noSamplesSelected.localizedDescription)
+            presentAlert(title: L10n.tr("无法批量导出"), message: ExportError.noSamplesSelected.localizedDescription)
             return
         }
         let panel = NSOpenPanel()
-        panel.title = "选择批量导出目标文件夹"
+        panel.title = L10n.tr("选择批量导出目标文件夹")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.prompt = "导出到此文件夹"
+        panel.prompt = L10n.tr("导出到此文件夹")
         guard panel.runModal() == .OK, canWork, let dir = panel.url else { return }
 
         var snap = settings
@@ -1172,7 +1379,7 @@ final class AppState: ObservableObject {
         isBusy = true
         busyProgress = 0
         canCancelBusy = true
-        busyLabel = "正在批量导出 \(targets.count) 个样本…"
+        busyLabel = L10n.fmt("正在批量导出 %lld 个样本…", targets.count)
 
         batchExportTask = Task.detached(priority: .userInitiated) {
             do {
@@ -1191,7 +1398,7 @@ final class AppState: ObservableObject {
                             guard self.isBusy else { return }
                             self.busyProgress = Double(done) / Double(max(total, 1))
                             if self.canCancelBusy {
-                                self.busyLabel = "正在批量导出（\(done) / \(total)）…"
+                                self.busyLabel = L10n.fmt("正在批量导出（%lld / %lld）…", done, total)
                             }
                         }
                     }
@@ -1203,9 +1410,11 @@ final class AppState: ObservableObject {
                     self.canCancelBusy = false
                     self.busyLabel = ""
                     if result.cancelled {
-                        self.statusBanner = "已取消批量导出：保留已生成的 \(result.written) 个文件 → \(dir.lastPathComponent)"
+                        self.statusBanner = L10n.fmt(
+                            "已取消批量导出：保留已生成的 %lld 个文件 → %@", result.written, dir.lastPathComponent)
                     } else {
-                        self.statusBanner = "批量导出完成：共生成 \(result.written) 个文件 → \(dir.lastPathComponent)"
+                        self.statusBanner = L10n.fmt(
+                            "批量导出完成：共生成 %lld 个文件 → %@", result.written, dir.lastPathComponent)
                     }
                 }
             } catch {
@@ -1215,7 +1424,7 @@ final class AppState: ObservableObject {
                     self.busyProgress = nil
                     self.canCancelBusy = false
                     self.busyLabel = ""
-                    self.presentAlert(title: "批量导出失败", message: error.localizedDescription)
+                    self.presentAlert(title: L10n.tr("批量导出失败"), message: error.localizedDescription)
                 }
             }
         }
@@ -1241,19 +1450,19 @@ final class AppState: ObservableObject {
         }
         guard exportedCount > 0 else {
             presentAlert(
-                title: "无法复制 ROI",
-                message: selected ? "勾选的样本中没有有效 ROI。" : "当前样本没有有效 ROI。"
+                title: L10n.tr("无法复制 ROI"),
+                message: selected ? L10n.tr("勾选的样本中没有有效 ROI。") : L10n.tr("当前样本没有有效 ROI。")
             )
             return
         }
         guard canWork else { return }
         pasteboard.clearContents()
         guard pasteboard.setString(lines.joined(separator: "\n"), forType: .string) else {
-            presentAlert(title: "无法复制 ROI", message: "未能写入剪贴板，请重试。")
+            presentAlert(title: L10n.tr("无法复制 ROI"), message: L10n.tr("未能写入剪贴板，请重试。"))
             return
         }
         statusBanner = selected
-            ? "已复制勾选样本的 ROI 表格（\(exportedCount)/\(targets.count) 个样本有有效 ROI）"
-            : "已复制当前样本的 ROI 表格：\(targets[0].displayName)"
+            ? L10n.fmt("已复制勾选样本的 ROI 表格（%lld/%lld 个样本有有效 ROI）", exportedCount, targets.count)
+            : L10n.fmt("已复制当前样本的 ROI 表格：%@", targets[0].displayName)
     }
 }

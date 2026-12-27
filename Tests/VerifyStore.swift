@@ -58,6 +58,60 @@ struct VerifyStore {
         withdrawn.merge(trial)
         withdrawn.merge(order(StoreID.trial, 0, first, revoked: true))
         precondition(withdrawn.access(at: first) == .expired)
-        print("PASS: trial boundary, rollback, restoration, refunds, replay and repurchase")
+
+        // Verify StoreRecord.merge(_ other: StoreRecord) preserves refund tombstones, earliest trial, and highest watermark.
+        var recA = StoreRecord()
+        recA.merge(order(StoreID.lifetime, 88, first))
+        var recB = StoreRecord()
+        recB.merge(order(StoreID.lifetime, 88, halfway, revoked: true))
+        recB.merge(order(StoreID.trial, 10, first))
+        var merged1 = recA
+        merged1.merge(recB)
+        var merged2 = recB
+        merged2.merge(recA)
+        precondition(merged1.access(at: halfway) == .revoked && merged2.access(at: halfway) == .revoked)
+        precondition(merged1 == merged2)
+
+        #if !DEBUG
+        precondition(!StoreID.environments.contains("Xcode"), "Release build must not accept Xcode StoreKit environment")
+        #endif
+
+        // Verify macOS offline fallback environment resolution across MAS Production, TestFlight/Sandbox, and Xcode.
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("OpenBLT2-StoreEnv-\(UUID())", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let prodBundle = root.appendingPathComponent("Prod.app", isDirectory: true)
+        try fm.createDirectory(at: prodBundle.appendingPathComponent("Contents/_MASReceipt"), withIntermediateDirectories: true)
+        let prodReceipt = prodBundle.appendingPathComponent("Contents/_MASReceipt/receipt")
+        try Data("ProductionReceiptBytes".utf8).write(to: prodReceipt)
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: prodBundle, receiptURL: prodReceipt, isDebugBuild: false) == "Production")
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: prodBundle, receiptURL: nil, isDebugBuild: false) == "Production")
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: prodBundle, receiptURL: nil, isDebugBuild: true) == "Xcode")
+
+        // Real macOS provisioning profile lives at Contents/embedded.provisionprofile (NOT Contents/Resources/)
+        let tfBundle = root.appendingPathComponent("TestFlight.app", isDirectory: true)
+        try fm.createDirectory(at: tfBundle.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+        try Data("profile".utf8).write(to: tfBundle.appendingPathComponent("Contents/embedded.provisionprofile"))
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: tfBundle, receiptURL: nil, isDebugBuild: false) == "Sandbox")
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: tfBundle, receiptURL: nil, isDebugBuild: true) == "Sandbox")
+
+        // macOS _MASReceipt/receipt containing ProductionSandbox token resolves to Sandbox even without profile
+        let sbReceiptBundle = root.appendingPathComponent("SandboxReceipt.app", isDirectory: true)
+        try fm.createDirectory(at: sbReceiptBundle.appendingPathComponent("Contents/_MASReceipt"), withIntermediateDirectories: true)
+        let sbReceipt = sbReceiptBundle.appendingPathComponent("Contents/_MASReceipt/receipt")
+        try Data("...ProductionSandbox...".utf8).write(to: sbReceipt)
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: sbReceiptBundle, receiptURL: sbReceipt, isDebugBuild: false) == "Sandbox")
+
+        // Xcode StoreKit debug sandboxReceipt stays Xcode in Debug and Sandbox in Release
+        let xcodeReceiptDir = root.appendingPathComponent("StoreKit", isDirectory: true)
+        try fm.createDirectory(at: xcodeReceiptDir, withIntermediateDirectories: true)
+        let xcodeReceipt = xcodeReceiptDir.appendingPathComponent("sandboxReceipt")
+        try Data("xcode".utf8).write(to: xcodeReceipt)
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: prodBundle, receiptURL: xcodeReceipt, isDebugBuild: true) == "Xcode")
+        precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: prodBundle, receiptURL: xcodeReceipt, isDebugBuild: false) == "Sandbox")
+
+        print("PASS: trial boundary, rollback, restoration, refunds, replay, record merge, offline env resolution, release environments and repurchase")
     }
 }

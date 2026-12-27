@@ -3,7 +3,27 @@ import SwiftUI
 
 /// All edits are measured from the original image, never from an already cropped preview.
 struct CropSelection: Equatable {
-    enum Side: String, CaseIterable { case left = "左", right = "右", top = "上", bottom = "下" }
+    enum Side: String, CaseIterable {
+        case left, right, top, bottom
+
+        var localizedTitle: String {
+            switch self {
+            case .left: return L10n.tr("左")
+            case .right: return L10n.tr("右")
+            case .top: return L10n.tr("上")
+            case .bottom: return L10n.tr("下")
+            }
+        }
+
+        var accessibilityLabel: String {
+            switch self {
+            case .left: return L10n.tr("左侧裁掉的像素数")
+            case .right: return L10n.tr("右侧裁掉的像素数")
+            case .top: return L10n.tr("上侧裁掉的像素数")
+            case .bottom: return L10n.tr("下侧裁掉的像素数")
+            }
+        }
+    }
 
     let width: Int
     let height: Int
@@ -137,12 +157,12 @@ struct CropCanvas: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("裁切", systemImage: "crop").font(.headline)
+                Label(L10n.tr("裁切"), systemImage: "crop").font(.headline)
                 Text(sample.displayName).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 Spacer()
-                Button("取消") { state.finishCrop(apply: false) }
+                Button(L10n.tr("取消")) { state.finishCrop(apply: false) }
                     .conditionalShortcut(.cancelAction, active: !state.isEditingCropField)
-                Button("完成") { state.finishCrop(apply: true) }
+                Button(L10n.tr("完成")) { state.finishCrop(apply: true) }
                     .conditionalShortcut(.defaultAction, active: !state.isEditingCropField)
                     .buttonStyle(.borderedProminent)
             }
@@ -179,7 +199,7 @@ struct CropCanvas: View {
                     } else {
                         VStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("正在准备完整原图…")
+                            Text(L10n.tr("正在准备完整原图…"))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -305,16 +325,16 @@ struct CropCard: View {
     }
 
     var body: some View {
-        WorkspaceCard("裁切") {
+        WorkspaceCard(L10n.tr("裁切")) {
             let p = selection.pixels
             HStack {
-                Text("裁切后").foregroundStyle(.secondary)
+                Text(L10n.tr("裁切后")).foregroundStyle(.secondary)
                 Spacer()
                 Text(verbatim: "\(p.w) × \(p.h) px").monospacedDigit()
             }
             VStack(spacing: 8) {
-                HStack(spacing: 16) { field(.left); field(.right) }
-                HStack(spacing: 16) { field(.top); field(.bottom) }
+                HStack(spacing: 12) { field(.left); field(.right) }
+                HStack(spacing: 12) { field(.top); field(.bottom) }
             }
             if let clampHint {
                 Text(clampHint)
@@ -323,18 +343,18 @@ struct CropCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                CapsuleAction("居中裁黑边") { preset(.centered) }
-                CapsuleAction("重置") { preset(.full) }
+                CapsuleAction(L10n.tr("居中裁黑边")) { preset(.centered) }
+                CapsuleAction(L10n.tr("重置")) { preset(.full) }
             }
             if state.isCropping {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("拖动边角调整大小，拖动框内移动选区；在画布顶部点「完成」应用。")
-                    if state.samples.count > 1 { Text("所有样本按相同比例裁切。") }
+                    Text(L10n.tr("拖动边角调整大小，拖动框内移动选区；在画布顶部点「完成」应用。"))
+                    if state.samples.count > 1 { Text(L10n.tr("所有样本按相同比例裁切。")) }
                 }
                 .font(.footnote).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
-                CapsuleAction("调整裁切", systemImage: "crop", primary: true) { state.beginCrop() }
+                CapsuleAction(L10n.tr("调整裁切"), systemImage: "crop", primary: true) { state.beginCrop() }
                     .controlSize(.large)
             }
         }
@@ -347,6 +367,20 @@ struct CropCard: View {
                 fieldStartCrop = state.cropDraft ?? state.settings.crop
             } else {
                 fieldStartCrop = nil
+            }
+        }
+        .onChange(of: state.cropDraft) { _, newDraft in
+            guard newDraft != nil else { return }
+            let current = CropSelection(width: sample.width, height: sample.height, crop: newDraft ?? state.settings.crop)
+            var externallyChanged = false
+            for side in CropSelection.Side.allCases {
+                if let text = editingText[side], let typed = Int(text), typed != current[side] {
+                    editingText.removeValue(forKey: side)
+                    externallyChanged = true
+                }
+            }
+            if focused == nil || externallyChanged {
+                clampHint = nil
             }
         }
         .onChange(of: state.isCropping) {
@@ -375,14 +409,15 @@ struct CropCard: View {
         editingText.removeAll()
         fieldStartCrop = nil
         clampHint = nil
-        state.beginCrop()
         state.setCrop(crop)
     }
 
     private func field(_ side: CropSelection.Side) -> some View {
         let value = selection[side]
-        return HStack(spacing: 5) {
-            Text(side.rawValue)
+        return HStack(spacing: 4) {
+            Text(side.localizedTitle)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             TextField("0", text: Binding(
                 get: { editingText[side] ?? String(value) },
                 set: { text in
@@ -394,15 +429,15 @@ struct CropCard: View {
                         return
                     }
                     guard let pixels = Int(trimmed) else {
-                        clampHint = "请输入整数像素值。"
+                        clampHint = L10n.tr("请输入整数像素值。")
                         return
                     }
                     let limit = selection.limit(for: side)
                     let clamped = min(max(pixels, 0), limit)
                     if pixels < 0 {
-                        clampHint = "裁切像素不能小于 0，已限制为 0 px。"
+                        clampHint = L10n.tr("裁切像素不能小于 0，已限制为 0 px。")
                     } else if pixels > limit {
-                        clampHint = "至少保留 \(ImageCrop.minimumPixels) px 选区，已限制为 \(limit) px。"
+                        clampHint = L10n.fmt("至少保留 %lld px 选区，已限制为 %lld px。", ImageCrop.minimumPixels, limit)
                     } else {
                         clampHint = nil
                     }
@@ -416,7 +451,8 @@ struct CropCard: View {
                 .multilineTextAlignment(.trailing)
                 .textFieldStyle(.roundedBorder)
                 .monospacedDigit()
-                .accessibilityLabel("\(side.rawValue)侧裁掉的像素数")
+                .frame(minWidth: 44)
+                .accessibilityLabel(side.accessibilityLabel)
                 .onSubmit {
                     editingText.removeValue(forKey: side)
                     focused = nil
