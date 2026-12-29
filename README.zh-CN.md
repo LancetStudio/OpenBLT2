@@ -76,4 +76,6 @@ build/VerifyStore
 
 ## 许可证
 
-[MIT License](LICENSE)
+[GNU General Public License v3.0（`GPL-3.0-only`）](LICENSE)
+
+Copyright © 2026 Lancet Studio。Mac App Store 官方发行版由唯一著作权人 Lancet Studio 另行发行。向本仓库提交 Pull Request 或代码贡献即表示你同意 Lancet Studio 同时在 GPL-3.0-only 与官方 App Store 发行版条款下使用和分发该贡献。

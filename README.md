@@ -76,4 +76,6 @@ The default channel is `community`. Mac App Store builds use `OPENBLT2_CHANNEL=s
 
 ## License
 
-[MIT License](LICENSE)
+[GNU General Public License v3.0 (`GPL-3.0-only`)](LICENSE)
+
+Copyright © 2026 Lancet Studio. The official Mac App Store release is distributed separately by Lancet Studio as sole copyright holder. By submitting a pull request or contribution, you agree that Lancet Studio may include and distribute your contribution under both GPL-3.0-only and the official App Store release terms.
