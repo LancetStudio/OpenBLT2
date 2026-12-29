@@ -6,226 +6,275 @@ struct ContentView: View {
     @ObservedObject var state: AppState
     @State private var isDropTargeted = false
 
+    private var navigationTitleText: String {
+        if state.samples.isEmpty { return "OpenBLT2" }
+        return state.viewMode == .grid
+            ? L10n.tr("拼图")
+            : (state.activeSample?.displayName ?? "OpenBLT2")
+    }
+
+    private var navigationSubtitleText: String {
+        state.samples.isEmpty
+            ? ""
+            : L10n.fmt("已选 %lld / %lld", state.selectedSamples.count, state.samples.count)
+    }
+
     var body: some View {
-        Group {
-            if state.samples.isEmpty {
-                EmptyCanvasView(state: state)
-            } else {
-                HSplitView {
-                    if state.sidebarVisible {
-                        SidebarView(state: state)
-                            .frame(minWidth: 204, idealWidth: 224, maxWidth: 320)
-                            .disabled(state.isCropping)
+        workspaceContent
+            .navigationTitle(navigationTitleText)
+            .navigationSubtitle(navigationSubtitleText)
+            .toolbar(id: "WorkspaceToolbar") {
+                WorkspaceToolbarContent(state: state)
+            }
+            .disabled(state.isBusy)
+            .frame(minWidth: state.minimumWindowWidth, minHeight: 600)
+            .background(.background)
+            .overlay { dropTargetOverlay }
+            .overlay { busyOverlay }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !state.isCropping, !state.isBusy else { return false }
+                let files = urls.filter(\.isFileURL)
+                guard !files.isEmpty else { return false }
+                state.openURLs(files)
+                return true
+            } isTargeted: { active in
+                isDropTargeted = active && !state.isCropping && !state.isBusy
+            }
+            .modifier(ContentViewObservers(state: state))
+    }
+
+    @ViewBuilder
+    private var workspaceContent: some View {
+        if state.samples.isEmpty {
+            EmptyCanvasView(state: state)
+        } else {
+            HSplitView {
+                if state.sidebarVisible {
+                    SidebarView(state: state)
+                        .frame(minWidth: 204, idealWidth: 224, maxWidth: 320)
+                        .disabled(state.isCropping)
+                }
+                Group {
+                    if state.isCropping, let sample = state.activeSample {
+                        CropCanvas(state: state, sample: sample)
+                    } else {
+                        CenterWorkspaceView(state: state)
                     }
-                    Group {
-                        if state.isCropping, let sample = state.activeSample {
-                            CropCanvas(state: state, sample: sample)
-                        } else {
-                            CenterWorkspaceView(state: state)
-                        }
-                    }
-                    .frame(minWidth: 490, idealWidth: 720)
-                    .layoutPriority(1)
-                    if state.inspectorVisible {
-                        InspectorView(state: state)
-                            .frame(minWidth: 280, idealWidth: 310, maxWidth: 420)
-                    }
+                }
+                .frame(minWidth: 490, idealWidth: 720)
+                .layoutPriority(1)
+                if state.inspectorVisible {
+                    InspectorView(state: state)
+                        .frame(minWidth: 280, idealWidth: 310, maxWidth: 420)
                 }
             }
         }
-        .navigationTitle(
-            state.samples.isEmpty
-                ? "OpenBLT2"
-                : (state.viewMode == .grid ? L10n.tr("拼图") : state.activeSample?.displayName ?? "OpenBLT2")
-        )
-        .navigationSubtitle(
-            state.samples.isEmpty ? "" : L10n.fmt("已选 %lld / %lld", state.selectedSamples.count, state.samples.count)
-        )
-        .toolbar(id: "WorkspaceToolbar") {
-            ToolbarItem(id: "viewMode") {
-                Picker(L10n.tr("视图"), selection: $state.viewMode) {
-                    ForEach(WorkspaceViewMode.allCases) { m in Text(m.localizedTitle).tag(m) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(state.samples.isEmpty || state.isCropping)
-                .help(L10n.tr("切换单图或拼图视图 (⌘1 / ⌘2)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "displayMode") {
-                Picker(L10n.tr("显示模式"), selection: $state.displayMode) {
-                    ForEach(DisplayMode.allCases) { mode in
-                        Text(mode.segmentTitle).tag(mode)
-                            .disabled(mode.requiresBrightfield && !state.canDisplayBrightfield)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(state.samples.isEmpty || state.isCropping)
-                .help(L10n.tr("切换显示模式"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "crop") {
-                Button {
-                    state.beginCrop()
-                } label: {
-                    Label(L10n.tr("调整裁切"), systemImage: "crop")
-                }
-                .disabled(state.activeSample == nil || state.isCropping)
-                .help(L10n.tr("调整裁切 (⇧⌘K)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "roi") {
-                Button {
-                    state.openROIMeasurement()
-                } label: {
-                    Label(L10n.tr("ROI 定量"), systemImage: "scope")
-                }
-                .disabled(state.activeSample == nil || state.isCropping)
-                .help(L10n.tr("打开 ROI 定量测量面板 (⇧⌘R)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "undo") {
-                Button {
-                    state.undo()
-                } label: {
-                    Label(L10n.tr("撤销"), systemImage: "arrow.uturn.backward")
-                }
-                .disabled(!state.canUndo || state.isCropping)
-                .help(L10n.tr("撤销 (⌘Z)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "redo") {
-                Button {
-                    state.redo()
-                } label: {
-                    Label(L10n.tr("重做"), systemImage: "arrow.uturn.forward")
-                }
-                .disabled(!state.canRedo || state.isCropping)
-                .help(L10n.tr("重做 (⇧⌘Z)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "zoomOut") {
-                Button {
-                    state.zoomOut()
-                } label: {
-                    Label(L10n.tr("缩小"), systemImage: "minus.magnifyingglass")
-                }
-                .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale <= 0.5)
-                .help(L10n.tr("缩小 (⌘-)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "zoomReset") {
-                Button {
-                    state.resetZoom()
-                } label: {
-                    Label(L10n.tr("适应窗口"), systemImage: "1.magnifyingglass")
-                }
-                .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping)
-                .help(L10n.tr("适应窗口 (⌘0)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "zoomIn") {
-                Button {
-                    state.zoomIn()
-                } label: {
-                    Label(L10n.tr("放大"), systemImage: "plus.magnifyingglass")
-                }
-                .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale >= 4)
-                .help(L10n.tr("放大 (⌘+)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "exportCurrent") {
-                let hasBF = state.activeSample?.brightfield != nil
-                Button {
-                    state.exportCompositeWithScale()
-                } label: {
-                    Label(L10n.tr("导出组合图"), systemImage: "photo")
-                }
-                .disabled(state.activeSample == nil || state.isCropping)
-                .help(hasBF ? L10n.tr("导出组合图：明场 + 发光 + 标尺 (⌘E)") : L10n.tr("导出组合图：发光 + 标尺 (⌘E)"))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "exportGrid") {
-                Button {
-                    state.exportFigureGridNow()
-                } label: {
-                    Label(L10n.tr("导出拼图"), systemImage: "square.grid.2x2")
-                }
-                .disabled(state.selectedSamples.isEmpty || state.isCropping || !state.effectiveUseUnifiedScale ||
-                    (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
-                .help(L10n.fmt("导出多样本拼图 (%@)", state.exportImageFormat.rawValue))
-            }
-            .defaultCustomization(.hidden)
-            ToolbarItem(id: "export") {
-                Button {
-                    state.showBatchOptions()
-                } label: {
-                    Label(L10n.tr("批量导出"), systemImage: "square.and.arrow.up")
-                }
-                .disabled(state.isCropping || state.selectedSamples.isEmpty)
-                .help(L10n.tr("批量导出 (⇧⌘E)"))
-            }
-            ToolbarItem(id: "inspector") {
-                Button {
-                    state.inspectorVisible.toggle()
-                } label: {
-                    Label(L10n.tr("检查器"), systemImage: "sidebar.right")
-                }
-                .disabled(state.samples.isEmpty || state.isCropping)
-                .help(L10n.tr("显示或隐藏检查器 (⌥⌘I)"))
-            }
+    }
+
+    @ViewBuilder
+    private var dropTargetOverlay: some View {
+        if isDropTargeted && !state.isCropping {
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
+                .background(Color.accentColor.opacity(0.08))
+                .padding(10)
+                .allowsHitTesting(false)
         }
-        .disabled(state.isBusy)
-        .frame(minWidth: state.minimumWindowWidth, minHeight: 600)
-        .background(.background)
-        .overlay {
-            if isDropTargeted && !state.isCropping {
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
-                    .background(Color.accentColor.opacity(0.08))
-                    .padding(10)
-                    .allowsHitTesting(false)
-            }
-        }
-        .overlay {
-            if state.isBusy {
-                ZStack {
-                    Color.black.opacity(0.22)
-                    HStack(spacing: 12) {
-                        if let progress = state.busyProgress {
-                            ProgressView(value: progress)
-                                .frame(width: 96)
-                        } else {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text(state.busyLabel.isEmpty ? L10n.tr("处理中…") : state.busyLabel)
-                            .font(.callout.weight(.medium))
-                            .monospacedDigit()
-                        if state.canCancelBusy {
-                            Button(L10n.tr("取消")) {
-                                state.cancelBusyOperation()
-                            }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
+    }
+
+    @ViewBuilder
+    private var busyOverlay: some View {
+        if state.isBusy {
+            ZStack {
+                Color.black.opacity(0.22)
+                HStack(spacing: 12) {
+                    if let progress = state.busyProgress {
+                        ProgressView(value: progress)
+                            .frame(width: 96)
+                    } else {
+                        ProgressView()
                             .controlSize(.small)
-                        }
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                    .workspaceHUD()
+                    Text(state.busyLabel.isEmpty ? L10n.tr("处理中…") : state.busyLabel)
+                        .font(.callout.weight(.medium))
+                        .monospacedDigit()
+                    if state.canCancelBusy {
+                        Button(L10n.tr("取消")) {
+                            state.cancelBusyOperation()
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                    }
                 }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                .workspaceHUD()
             }
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard !state.isCropping, !state.isBusy else { return false }
-            let files = urls.filter(\.isFileURL)
-            guard !files.isEmpty else { return false }
-            state.openURLs(files)
-            return true
-        } isTargeted: { active in
-            isDropTargeted = active && !state.isCropping && !state.isBusy
+    }
+}
+
+private struct WorkspaceToolbarContent: CustomizableToolbarContent {
+    @ObservedObject var state: AppState
+
+    var body: some CustomizableToolbarContent {
+        viewAndEditItems
+        historyAndZoomItems
+        exportAndInspectorItems
+    }
+
+    @ToolbarContentBuilder
+    private var viewAndEditItems: some CustomizableToolbarContent {
+        ToolbarItem(id: "viewMode") {
+            Picker(L10n.tr("视图"), selection: $state.viewMode) {
+                ForEach(WorkspaceViewMode.allCases) { m in Text(m.localizedTitle).tag(m) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(state.samples.isEmpty || state.isCropping)
+            .help(L10n.tr("切换单图或拼图视图 (⌘1 / ⌘2)"))
         }
-        .modifier(ContentViewObservers(state: state))
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "displayMode") {
+            Picker(L10n.tr("显示模式"), selection: $state.displayMode) {
+                ForEach(DisplayMode.allCases) { mode in
+                    Text(mode.segmentTitle).tag(mode)
+                        .disabled(mode.requiresBrightfield && !state.canDisplayBrightfield)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(state.samples.isEmpty || state.isCropping)
+            .help(L10n.tr("切换显示模式"))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "crop") {
+            Button {
+                state.beginCrop()
+            } label: {
+                Label(L10n.tr("调整裁切"), systemImage: "crop")
+            }
+            .disabled(state.activeSample == nil || state.isCropping)
+            .help(L10n.tr("调整裁切 (⇧⌘K)"))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "roi") {
+            Button {
+                state.openROIMeasurement()
+            } label: {
+                Label(L10n.tr("ROI 定量"), systemImage: "scope")
+            }
+            .disabled(state.activeSample == nil || state.isCropping)
+            .help(L10n.tr("打开 ROI 定量测量面板 (⇧⌘R)"))
+        }
+        .defaultCustomization(.hidden)
+    }
+
+    @ToolbarContentBuilder
+    private var historyAndZoomItems: some CustomizableToolbarContent {
+        ToolbarItem(id: "undo") {
+            Button {
+                state.undo()
+            } label: {
+                Label(L10n.tr("撤销"), systemImage: "arrow.uturn.backward")
+            }
+            .disabled(!state.canUndo || state.isCropping)
+            .help(L10n.tr("撤销 (⌘Z)"))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "redo") {
+            Button {
+                state.redo()
+            } label: {
+                Label(L10n.tr("重做"), systemImage: "arrow.uturn.forward")
+            }
+            .disabled(!state.canRedo || state.isCropping)
+            .help(L10n.tr("重做 (⇧⌘Z)"))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "zoomOut") {
+            Button {
+                state.zoomOut()
+            } label: {
+                Label(L10n.tr("缩小"), systemImage: "minus.magnifyingglass")
+            }
+            .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale <= 0.5)
+            .help(L10n.tr("缩小 (⌘-)"))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "zoomReset") {
+            Button {
+                state.resetZoom()
+            } label: {
+                Label(L10n.tr("适应窗口"), systemImage: "1.magnifyingglass")
+            }
+            .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping)
+            .help(L10n.tr("适应窗口 (⌘0)"))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "zoomIn") {
+            Button {
+                state.zoomIn()
+            } label: {
+                Label(L10n.tr("放大"), systemImage: "plus.magnifyingglass")
+            }
+            .disabled(state.viewMode != .single || state.activeSample == nil || state.isCropping || state.zoomScale >= 4)
+            .help(L10n.tr("放大 (⌘+)"))
+        }
+        .defaultCustomization(.hidden)
+    }
+
+    @ToolbarContentBuilder
+    private var exportAndInspectorItems: some CustomizableToolbarContent {
+        ToolbarItem(id: "exportCurrent") {
+            let hasBF = state.activeSample?.brightfield != nil
+            Button {
+                state.exportCompositeWithScale()
+            } label: {
+                Label(L10n.tr("导出组合图"), systemImage: "photo")
+            }
+            .disabled(state.activeSample == nil || state.isCropping)
+            .help(hasBF ? L10n.tr("导出组合图：明场 + 发光 + 标尺 (⌘E)") : L10n.tr("导出组合图：发光 + 标尺 (⌘E)"))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "exportGrid") {
+            Button {
+                state.exportFigureGridNow()
+            } label: {
+                Label(L10n.tr("导出拼图"), systemImage: "square.grid.2x2")
+            }
+            .disabled(state.selectedSamples.isEmpty || state.isCropping || !state.effectiveUseUnifiedScale ||
+                (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
+            .help(L10n.fmt("导出多样本拼图 (%@)", state.exportImageFormat.rawValue))
+        }
+        .defaultCustomization(.hidden)
+
+        ToolbarItem(id: "export") {
+            Button {
+                state.showBatchOptions()
+            } label: {
+                Label(L10n.tr("批量导出"), systemImage: "square.and.arrow.up")
+            }
+            .disabled(state.isCropping || state.selectedSamples.isEmpty)
+            .help(L10n.tr("批量导出 (⇧⌘E)"))
+        }
+
+        ToolbarItem(id: "inspector") {
+            Button {
+                state.inspectorVisible.toggle()
+            } label: {
+                Label(L10n.tr("检查器"), systemImage: "sidebar.right")
+            }
+            .disabled(state.samples.isEmpty || state.isCropping)
+            .help(L10n.tr("显示或隐藏检查器 (⌥⌘I)"))
+        }
     }
 }
 
