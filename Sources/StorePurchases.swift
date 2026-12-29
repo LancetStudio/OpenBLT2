@@ -278,10 +278,28 @@ final class StorePurchases: ObservableObject {
     private var revision = 0
     // A foreground refresh may supersede the refresh started by a purchase.
     // Only the winning snapshot consumes these already verified notifications.
-    private var pendingTransactions: [Transaction] = []
+    private var pendingTransactions: [String: Transaction] = [:]
+    private var finishedTransactionKeys: Set<String> = []
     private var catalogRevision = 0
     private var expiryTimer: Task<Void, Never>?
     private var lastSave = Date.distantPast
+
+    private static func transactionRevisionKey(_ tx: Transaction) -> String {
+        let rev = tx.revocationDate?.timeIntervalSinceReferenceDate.bitPattern ?? 0
+        return "\(tx.id)|\(tx.signedDate.timeIntervalSinceReferenceDate.bitPattern)|\(rev)"
+    }
+
+    private static func isAppTransactionRevoked(_ proof: AppTransaction) -> Bool {
+        #if compiler(>=6.4)
+        if proof.revocationDate != nil { return true }
+        #endif
+        if let json = try? JSONSerialization.jsonObject(with: proof.jsonRepresentation) as? [String: Any],
+           let raw = json["appRevocationDate"], !(raw is NSNull) {
+            if let s = raw as? String { return !s.isEmpty }
+            return true
+        }
+        return false
+    }
 
     var price: String? { products[StoreID.lifetime]?.displayPrice }
     var paymentsRestricted: Bool { !AppStore.canMakePayments }
@@ -367,7 +385,7 @@ final class StorePurchases: ObservableObject {
         var verifiedOwner: StoreOwner?
         if let app {
             guard case .verified(let proof) = app,
-                  proof.bundleID == StoreID.bundle, proof.revocationDate == nil,
+                  proof.bundleID == StoreID.bundle, !Self.isAppTransactionRevoked(proof),
                   StoreID.environments.contains(proof.environment.rawValue) else {
                 rejectApp(.appReceiptVerificationFailed)
                 return
@@ -385,8 +403,8 @@ final class StorePurchases: ObservableObject {
             if case .verified(let tx) = await Transaction.latest(for: id), valid(tx) { orders.append(tx) }
         }
         guard token == revision else { return }
-        let incoming = pendingTransactions
-        pendingTransactions.removeAll()
+        let incoming = Array(pendingTransactions.values)
+        let incomingKeys = Set(pendingTransactions.keys)
         // A single verified account must own the whole snapshot.
         let all = orders + incoming
         let environments = Set(all.map { $0.environment.rawValue })
@@ -431,13 +449,28 @@ final class StorePurchases: ObservableObject {
         let accepted = incoming.filter { accept($0) }
         // Apply all revisions together so an older active snapshot cannot
         // briefly re-enable a refunded order while processing the same batch.
-        reconcile(forceSave: updated || !accepted.isEmpty)
+        let persistedSafely = reconcile(forceSave: updated || !accepted.isEmpty)
         if accepted.count != incoming.count {
             noticeMessage = .transactionAccountMismatch
         } else if !accepted.isEmpty {
             noticeMessage = access == .locked ? .transactionNotActiveYet : nil
         }
-        for tx in accepted { await tx.finish() }
+        // Remove processed incoming revisions synchronously before suspending on finish().
+        // If revocation/expiry failed both save and cache cleanup, keep accepted transactions unfinished
+        // so StoreKit can re-deliver them on the next launch or refresh.
+        let acceptedKeys = Set(accepted.map { Self.transactionRevisionKey($0) })
+        let keysToRemove = persistedSafely ? incomingKeys : incomingKeys.subtracting(acceptedKeys)
+        for key in keysToRemove {
+            pendingTransactions.removeValue(forKey: key)
+        }
+        if persistedSafely {
+            for tx in accepted {
+                let key = Self.transactionRevisionKey(tx)
+                if finishedTransactionKeys.insert(key).inserted {
+                    await tx.finish()
+                }
+            }
+        }
     }
 
     private func rejectApp(_ reason: StoreNoticeMessage) {
@@ -497,16 +530,19 @@ final class StorePurchases: ObservableObject {
         return true
     }
 
-    func reconcile(forceSave: Bool = false) {
+    @discardableResult
+    func reconcile(forceSave: Bool = false) -> Bool {
         let now = Date()
         let next = record.access(at: now)
         let changed = next != access
+        var persistedSafely = true
         if let owner {
             if ownerLoadFailed {
                 // Never overwrite an unreadable Keychain item (which could contain a refund tombstone).
                 if next == .revoked || next == .expired {
                     if !owner.invalidate() {
                         verificationNoticeMessage = .cacheCleanupFailed
+                        persistedSafely = false
                     }
                 }
             } else if forceSave || (next != .locked && (changed || now.timeIntervalSince(lastSave) > 60)) {
@@ -515,11 +551,12 @@ final class StorePurchases: ObservableObject {
                 } else if next == .revoked || next == .expired {
                     if !owner.invalidate() {
                         verificationNoticeMessage = .cacheCleanupFailed
+                        persistedSafely = false
                     }
                 }
             }
         }
-        guard changed else { return }
+        guard changed else { return persistedSafely }
         access = next
         expiryTimer?.cancel()
         if case .trial(let end) = next {
@@ -531,6 +568,7 @@ final class StorePurchases: ObservableObject {
                 }
             }
         }
+        return persistedSafely
     }
 
     func allowsWork() -> Bool {
@@ -544,7 +582,8 @@ final class StorePurchases: ObservableObject {
             noticeMessage = .transactionVerificationFailed
             return
         }
-        pendingTransactions.append(tx)
+        let key = Self.transactionRevisionKey(tx)
+        pendingTransactions[key] = tx
         await refresh()
     }
 

@@ -576,7 +576,7 @@ enum BLT2Parser {
     // attach an inverted decode array for WhiteIsZero TIFFs.
     // Validate the raw TIFF/BigTIFF IFD tags, non-overlapping metadata ranges, and payload integrity.
     private static func validateTIFFStructure(
-        _ data: Data, expectedWidth: Int, expectedHeight: Int, quantitative: Bool
+        _ data: Data, expectedWidth: Int, expectedHeight: Int, quantitative: Bool, rejectDerived: Bool = true
     ) -> String? {
         guard data.count >= 8 else { return L10n.tr("TIFF 文件头不完整。") }
         let little = data[0] == 0x49
@@ -669,11 +669,30 @@ enum BLT2Parser {
             return values
         }
 
+        func readASCIIString(entryOffset: Int, type: Int, count: Int) -> String? {
+            guard (type == 2 || type == 1 || type == 7), count > 0, count <= 4 * 1024 * 1024 else { return nil }
+            let valueFieldOffset = entryOffset + 4 + offsetSize
+            let startOffset: Int
+            if count <= offsetSize {
+                startOffset = valueFieldOffset
+            } else {
+                guard let ptr = readInt(valueFieldOffset, offsetSize),
+                    ptr >= 0, ptr <= data.count - count
+                else { return nil }
+                startOffset = ptr
+            }
+            let slice = data.subdata(in: startOffset..<(startOffset + count))
+            let cleaned = slice.map { $0 == 0 ? UInt8(0x20) : $0 }
+            return String(decoding: cleaned, as: UTF8.self)
+        }
+
         var ifdWidth: UInt64?
         var ifdHeight: UInt64?
         var bitsPerSample: [UInt64]?
         var compression: UInt64 = 1
         var photometric: UInt64?
+        var imageDescription: String?
+        var unreadableImageDescription = false
         var orientation: UInt64 = 1
         var samplesPerPixel: UInt64 = 1
         var rowsPerStrip: UInt64?
@@ -727,6 +746,14 @@ enum BLT2Parser {
                 guard let vals = readUnsignedIntegers(entryOffset: entry, type: type, count: count), vals.count == 1
                 else { return L10n.tr("TIFF 光度解释标签无效。") }
                 photometric = vals[0]
+            case 270:
+                if count > 0 {
+                    if let parsed = readASCIIString(entryOffset: entry, type: type, count: count) {
+                        imageDescription = parsed
+                    } else {
+                        unreadableImageDescription = true
+                    }
+                }
             case 273:
                 guard let vals = readUnsignedIntegers(entryOffset: entry, type: type, count: count) else {
                     return L10n.tr("TIFF 像素偏移表损坏或截断。")
@@ -811,6 +838,16 @@ enum BLT2Parser {
             }
             guard losslessCompressions.contains(compression) else {
                 return L10n.fmt("不支持该 TIFF 压缩方式（编码 %llu），请使用无压缩或无损 16 位 TIFF。", compression)
+            }
+            if rejectDerived {
+                if unreadableImageDescription {
+                    return L10n.tr("TIFF 描述标签异常或过大，无法确认图像来源。")
+                }
+                if let desc = imageDescription?.lowercased(),
+                    desc.contains("open wb derived") || desc.contains("magic wb derived") || desc.contains("magic wb simulation")
+                {
+                    return L10n.tr("定量仅支持原始仪器 16 位灰度图，已拒绝 Open WB 派生的显示副本。")
+                }
             }
         } else {
             guard samplesPerPixel >= 1, samplesPerPixel <= 8 else {
@@ -949,7 +986,7 @@ enum BLT2Parser {
         return L10n.tr("TIFF 缺少完整的像素位置或长度索引，无法安全读取。")
     }
 
-    private static func tiffSource(_ url: URL, quantitative: Bool = false) throws -> CGImageSource {
+    private static func tiffSource(_ url: URL, quantitative: Bool = false, rejectDerived: Bool = true) throws -> CGImageSource {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
             (CGImageSourceGetType(src) as String?) == UTType.tiff.identifier,
@@ -962,15 +999,15 @@ enum BLT2Parser {
         else {
             throw BLT2ParseError.unsupportedTIFF(L10n.tr("需要单页、正向且不超过 3200 万像素的 TIFF。"))
         }
-        if let reason = validateTIFFStructure(data, expectedWidth: w, expectedHeight: h, quantitative: quantitative) {
+        if let reason = validateTIFFStructure(data, expectedWidth: w, expectedHeight: h, quantitative: quantitative, rejectDerived: rejectDerived) {
             throw BLT2ParseError.unsupportedTIFF(reason)
         }
         return src
     }
 
     /// Strict 16-bit single-component unsigned monochrome TIFF loader (rejects 8/10/12/14-bit, RGB, signed, inverted, or truncated TIFFs)
-    private static func loadStrict16BitGrayscaleTIFF(from url: URL) throws -> ([UInt16], Int, Int) {
-        let src = try tiffSource(url, quantitative: true)
+    private static func loadStrict16BitGrayscaleTIFF(from url: URL, rejectDerived: Bool = true) throws -> ([UInt16], Int, Int) {
+        let src = try tiffSource(url, quantitative: true, rejectDerived: rejectDerived)
         guard let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil),
             CGImageSourceGetStatusAtIndex(src, 0) == .statusComplete
         else {
@@ -1024,9 +1061,9 @@ enum BLT2Parser {
         return (out, w, h)
     }
 
-    /// Flexible grayscale loader strictly for anatomical brightfield underlay (supports 8-bit RGB or 16-bit gray)
+    /// Flexible grayscale loader strictly for anatomical brightfield underlay (supports 8-bit RGB or 16-bit gray, including derived display underlays)
     private static func loadDisplayBrightfieldUInt16(from url: URL) throws -> ([UInt16], Int, Int) {
-        if let strict = try? loadStrict16BitGrayscaleTIFF(from: url) {
+        if let strict = try? loadStrict16BitGrayscaleTIFF(from: url, rejectDerived: false) {
             return strict
         }
         let src = try tiffSource(url)

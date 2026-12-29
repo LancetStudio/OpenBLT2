@@ -887,5 +887,150 @@ struct VerifyCore {
         try require(lastCancelFiles.isEmpty, "Cancelled last export left files behind: \(lastCancelFiles)")
 
         print("11) Hardened TIFF IFD/compressed/overlap, -raw BF filter, narrow sci ticks, O(1) ROI, atomic group export and post-encode cancel passed")
+
+        // 12) Dual-model audit regressions (BLT-01, BLT-03, BLT-05, BLT-06, BLT-07)
+        // BLT-01: Single raw16 export detects conflicting sibling brightfield (.tif/.tiff)
+        let sibDir = dir.appendingPathComponent("sib-check", isDirectory: true)
+        try FileManager.default.createDirectory(at: sibDir, withIntermediateDirectories: false)
+        let sibBF = sibDir.appendingPathComponent("Exp1_brightfield_raw16.tiff")
+        try Exporter.writeRaw16TIFF(pixels: [UInt16](repeating: 100, count: 4), width: 2, height: 2, to: sibBF)
+        try require(Exporter.hasConflictingBrightfieldSibling(forLuminescenceURL: sibDir.appendingPathComponent("Exp1_luminescence_raw16.tif")),
+                    "BLT-01: missed conflicting brightfield sibling")
+        try require(!Exporter.hasConflictingBrightfieldSibling(forLuminescenceURL: sibDir.appendingPathComponent("Exp2_luminescence_raw16.tif")),
+                    "BLT-01: false positive brightfield sibling")
+        // BLT-01 R2: Empty prefix and instrument naming collisions are also detected
+        try Exporter.writeRaw16TIFF(pixels: [UInt16](repeating: 100, count: 4), width: 2, height: 2,
+                                    to: sibDir.appendingPathComponent("_brightfield_raw16.tif"))
+        try require(Exporter.hasConflictingBrightfieldSibling(forLuminescenceURL: sibDir.appendingPathComponent("_luminescence_raw16.tif")),
+                    "BLT-01 R2: missed empty-prefix brightfield sibling")
+        try Exporter.writeRaw16TIFF(pixels: [UInt16](repeating: 100, count: 4), width: 2, height: 2,
+                                    to: sibDir.appendingPathComponent("01-In vivo Brightfield[01].tif"))
+        try require(Exporter.hasConflictingBrightfieldSibling(forLuminescenceURL: sibDir.appendingPathComponent("01-In vivo Luminescence[01]-raw[500,1000].tif")),
+                    "BLT-01 R2: missed instrument-named brightfield sibling")
+
+        // BLT-03: Quantitative 16-bit TIFF with Tag 270 "Open WB DERIVED" or "Magic WB DERIVED" (including >65,536 byte Tag 270) is rejected,
+        // while anatomical 16-bit brightfield underlay with derived Tag 270 still loads and pairs cleanly!
+        func makeTag270TIFF(_ descBytes: Data) -> Data {
+            var d = Data()
+            func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            u16(0x4949); u16(42); u32(8)
+            let tagCount: UInt16 = 11
+            let ifdEnd = 8 + 2 + Int(tagCount) * 12 + 4
+            let descOff = UInt32(ifdEnd)
+            let dataOff = UInt32(ifdEnd + descBytes.count)
+            u16(tagCount)
+            func tag(_ id: UInt16, _ type: UInt16, _ count: UInt32, _ val: UInt32) {
+                u16(id); u16(type); u32(count); u32(val)
+            }
+            tag(256, 4, 1, 2); tag(257, 4, 1, 2); tag(258, 3, 1, 16); tag(259, 3, 1, 1); tag(262, 3, 1, 1)
+            tag(270, 2, UInt32(descBytes.count), descOff)
+            tag(273, 4, 1, dataOff); tag(277, 3, 1, 1); tag(278, 4, 1, 2); tag(279, 4, 1, 8); tag(339, 3, 1, 1)
+            u32(0)
+            d.append(descBytes)
+            for px: UInt16 in [100, 200, 300, 400] { u16(px) }
+            return d
+        }
+        for badge in ["Open WB DERIVED", "Magic WB DERIVED"] {
+            let badURL = dir.appendingPathComponent("derived_\(badge.replacingOccurrences(of: " ", with: "_")).tif")
+            try makeTag270TIFF(Data((badge + "\0").utf8)).write(to: badURL)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: badURL)) == nil, "BLT-03: accepted \(badge) TIFF as quantitative raw")
+        }
+        // BLT-03 R2: 65,537-byte Tag 270 with derived marker must NOT bypass check!
+        let longDesc = Data((String(repeating: "A", count: 65_520) + " Open WB DERIVED\0").utf8)
+        try require(longDesc.count == 65_537, "BLT-03 R2: test fixture length mismatch")
+        let longDescURL = dir.appendingPathComponent("derived_long_tag270.tif")
+        try makeTag270TIFF(longDesc).write(to: longDescURL)
+        try require((try? BLT2Parser.parseTIFFPair(rawURL: longDescURL)) == nil, "BLT-03 R2: 65,537-byte Tag 270 bypassed derived check")
+        // BLT-03 R2: 16-bit grayscale brightfield with derived marker MUST still pair as anatomical underlay!
+        let derivedBFDir = dir.appendingPathComponent("derived-bf-underlay", isDirectory: true)
+        try FileManager.default.createDirectory(at: derivedBFDir, withIntermediateDirectories: false)
+        let derivedBFLum = derivedBFDir.appendingPathComponent("M1_luminescence_raw16.tif")
+        let derivedBFFile = derivedBFDir.appendingPathComponent("M1_brightfield_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: [500, 600, 700, 800], width: 2, height: 2, to: derivedBFLum)
+        try makeTag270TIFF(Data("Open WB DERIVED\0".utf8)).write(to: derivedBFFile)
+        let parsedWithDerivedBF = try BLT2Parser.parseTIFFPair(rawURL: derivedBFLum)
+        try require(parsedWithDerivedBF.brightfield == [100, 200, 300, 400],
+                    "BLT-03 R2: 16-bit derived brightfield underlay was silently dropped!")
+
+        // BLT-05: Standalone .luminescence preserves full LUT intensity even when overlay opacity/feather are lowered
+        var lumModeSettings = RenderSettings()
+        lumModeSettings.displayMode = .luminescence
+        lumModeSettings.scaleMin = 0
+        lumModeSettings.scaleMax = 1000
+        lumModeSettings.lumOpacity = 0.25
+        lumModeSettings.softEdgeFeather = 0.25
+        let lumSample = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("LumFidelity.tif"), sourceFormat: "TIFF",
+            displayName: "LumFidelity", modelName: "TIFF", serialNumber: "", softwareVersion: "",
+            width: 2, height: 2, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [1000, 1000, 1000, 1000], lumNativeMin: 0, lumNativeMax: 1000,
+            lumActualMin: 1000, lumActualMax: 1000, exposureMs: nil, bfExposureMs: nil
+        )
+        let lumImg = ImageRenderer.renderSample(lumSample, settings: lumModeSettings)!
+        let lumBytes = lumImg.dataProvider!.data! as Data
+        let lutMax = lumModeSettings.colormap.lut256
+        try require(lumBytes[0] == lutMax[255 * 3] && lumBytes[1] == lutMax[255 * 3 + 1] && lumBytes[2] == lutMax[255 * 3 + 2],
+                    "BLT-05: .luminescence dimmed LUT pixel under overlay opacity")
+
+        // BLT-06: All-65535 saturated brightfield with bfAutoLevel renders white (255), not black (0)
+        let satBF = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("SatBF.blt2"), sourceFormat: "BLT2",
+            displayName: "SatBF", modelName: "GV6000 Plus", serialNumber: "", softwareVersion: "",
+            width: 2, height: 2, brightfield: [65535, 65535, 65535, 65535], bfNativeMin: 65535, bfNativeMax: 65535,
+            luminescence: [0, 0, 0, 0], lumNativeMin: 0, lumNativeMax: 1000,
+            lumActualMin: 0, lumActualMax: 0, exposureMs: 100, bfExposureMs: 10
+        )
+        var bfAuto = RenderSettings()
+        bfAuto.displayMode = .brightfield
+        bfAuto.bfAutoLevel = true
+        let bfImg = ImageRenderer.renderSample(satBF, settings: bfAuto)!
+        let bfBytes = bfImg.dataProvider!.data! as Data
+        try require(bfBytes[0] == 255 && bfBytes[1] == 255 && bfBytes[2] == 255,
+                    "BLT-06: saturated 65535 brightfield rendered dark: \(bfBytes[0])")
+
+        // BLT-07: Duplicate displayNames across folders & pre-existing "#1" colliding name produce globally unique labels
+        let dupA = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("GroupA/Mouse1.blt2"), sourceFormat: "BLT2",
+            displayName: "Mouse1", modelName: "M", serialNumber: "", softwareVersion: "",
+            width: 2, height: 2, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [1, 1, 1, 1], lumNativeMin: 0, lumNativeMax: 100, lumActualMin: 1, lumActualMax: 1,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        let dupB = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("GroupB/Mouse1.blt2"), sourceFormat: "BLT2",
+            displayName: "Mouse1", modelName: "M", serialNumber: "", softwareVersion: "",
+            width: 2, height: 2, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [1, 1, 1, 1], lumNativeMin: 0, lumNativeMax: 100, lumActualMin: 1, lumActualMax: 1,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        let labels = ImageRenderer.disambiguatedDisplayLabels(for: [dupA, dupB, lumSample])
+        try require(labels[dupA.id] != labels[dupB.id] && labels[dupA.id]!.contains("GroupA") && labels[dupB.id]!.contains("GroupB"),
+                    "BLT-07: duplicate displayNames not disambiguated: \(labels)")
+        try require(labels[lumSample.id] == "LumFidelity", "BLT-07: unique displayName altered")
+        let sameParent1 = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("P/M.blt2"), sourceFormat: "BLT2",
+            displayName: "M", modelName: "M", serialNumber: "", softwareVersion: "",
+            width: 2, height: 2, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [1, 1, 1, 1], lumNativeMin: 0, lumNativeMax: 100, lumActualMin: 1, lumActualMax: 1,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        let sameParent2 = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("P/M.tif"), sourceFormat: "TIFF",
+            displayName: "M", modelName: "M", serialNumber: "", softwareVersion: "",
+            width: 2, height: 2, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [1, 1, 1, 1], lumNativeMin: 0, lumNativeMax: 100, lumActualMin: 1, lumActualMax: 1,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        let preNamed = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("Q/M (P) #1.blt2"), sourceFormat: "BLT2",
+            displayName: "M (P) #1", modelName: "M", serialNumber: "", softwareVersion: "",
+            width: 2, height: 2, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [1, 1, 1, 1], lumNativeMin: 0, lumNativeMax: 100, lumActualMin: 1, lumActualMax: 1,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        let clashLabels = ImageRenderer.disambiguatedDisplayLabels(for: [sameParent1, sameParent2, preNamed])
+        try require(Set(clashLabels.values).count == 3, "BLT-07 R2: generated #1 collided with existing name: \(clashLabels)")
+        print("12) Dual-model audit regressions (BLT-01, BLT-03, BLT-05, BLT-06, BLT-07) passed")
     }
 }

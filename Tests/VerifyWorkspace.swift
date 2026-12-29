@@ -336,6 +336,11 @@ struct VerifyWorkspace {
             state.createDefaultROI(shape)
             precondition(state.activeROI?.pixelRect == CGRect(x: 0, y: 0, width: 1, height: 1), "1x1 default ROI out of bounds: \(String(describing: state.activeROI))")
             precondition(state.activeROIStats?.pixelCount == 1 && state.activeROIStats?.mean == 4200, "1x1 default ROI had zero sampled pixels!")
+            // BLT-02: numeric ROI edits must allow 1x1 dimensions on tiny images instead of forcing minimum 2.
+            state.updateActiveROICoordinate(.width, to: 1)
+            state.updateActiveROICoordinate(.height, to: 1)
+            state.updateActiveROIRect(x: 0, y: 0, width: 1, height: 1)
+            precondition(state.activeROI?.pixelRect == CGRect(x: 0, y: 0, width: 1, height: 1), "BLT-02: 1x1 numeric edit failed")
         }
 
         // Verify bilingual language switching API & dynamic undoActionName localization.

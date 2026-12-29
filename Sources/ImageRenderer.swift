@@ -248,8 +248,15 @@ enum ImageRenderer {
         let logSpan = max(log10(hiLogSafe) - logLo, 1e-6)
         let linSpan = max(hi - lo, 1e-6)
 
-        let bfLo: Double = settings.bfAutoLevel ? Double(sample.bfNativeMin) : 0.0
-        let bfHi: Double = settings.bfAutoLevel ? max(bfLo + 1.0, Double(sample.bfNativeMax)) : 65535.0
+        let bfLo: Double
+        let bfHi: Double
+        if settings.bfAutoLevel && sample.bfNativeMax > sample.bfNativeMin {
+            bfLo = Double(sample.bfNativeMin)
+            bfHi = Double(sample.bfNativeMax)
+        } else {
+            bfLo = 0.0
+            bfHi = 65535.0
+        }
         let bfSpan = max(bfHi - bfLo, 1.0)
         let bfBright = settings.bfBrightness
         let bfCont = settings.bfContrast
@@ -350,9 +357,10 @@ enum ImageRenderer {
                                 dst[outIdx + 2] = UInt8(min(max((b * a + bgVal * invA).rounded(), 0), 255))
                                 dst[outIdx + 3] = 255
                             case .luminescence:
-                                dst[outIdx] = UInt8(min(max((r * a).rounded(), 0), 255))
-                                dst[outIdx + 1] = UInt8(min(max((g * a).rounded(), 0), 255))
-                                dst[outIdx + 2] = UInt8(min(max((b * a).rounded(), 0), 255))
+                                // Standalone luminescence must preserve exact LUT intensities matching the colorbar.
+                                dst[outIdx] = lut[lutIdx]
+                                dst[outIdx + 1] = lut[lutIdx + 1]
+                                dst[outIdx + 2] = lut[lutIdx + 2]
                                 dst[outIdx + 3] = 255
                             case .cutout:
                                 dst[outIdx] = UInt8(min(max((r * a).rounded(), 0), 255))
@@ -813,7 +821,9 @@ enum ImageRenderer {
             ctx.draw(tile, in: tileRect)
 
             if settings.showSampleTitleInGrid {
-                let title = NSAttributedString(string: sample.displayName, attributes: titleAttrs)
+                let gridLabels = disambiguatedDisplayLabels(for: samples)
+                let labelText = gridLabels[sample.id] ?? sample.displayName
+                let title = NSAttributedString(string: labelText, attributes: titleAttrs)
                 let sz = title.size()
                 let titleRect = CGRect(
                     x: CGFloat(cellX) + 4,
@@ -837,6 +847,52 @@ enum ImageRenderer {
         ctx.draw(barImg, in: CGRect(x: barX, y: barY, width: barW, height: barHeight))
 
         return ctx.makeImage()
+    }
+
+    /// Disambiguates duplicate `displayName` entries across folders for tables and figure grids while leaving unique names untouched.
+    static func disambiguatedDisplayLabels(for samples: [BLT2Sample]) -> [UUID: String] {
+        var counts: [String: Int] = [:]
+        for s in samples { counts[s.displayName, default: 0] += 1 }
+        var withParent: [UUID: String] = [:]
+        var parentCounts: [String: Int] = [:]
+        for s in samples {
+            let label: String
+            if (counts[s.displayName] ?? 0) > 1 {
+                let parent = s.url.deletingLastPathComponent().lastPathComponent
+                if !parent.isEmpty && !s.displayName.contains(parent) {
+                    label = "\(s.displayName) (\(parent))"
+                } else {
+                    label = s.displayName
+                }
+            } else {
+                label = s.displayName
+            }
+            withParent[s.id] = label
+            parentCounts[label, default: 0] += 1
+        }
+        var usedLabels = Set<String>()
+        var result: [UUID: String] = [:]
+        // Reserve all non-colliding labels first so generated `#N` suffixes can never collide with an existing sample name.
+        for s in samples {
+            let base = withParent[s.id] ?? s.displayName
+            if (parentCounts[base] ?? 0) == 1 {
+                result[s.id] = base
+                usedLabels.insert(base)
+            }
+        }
+        var nextIndex: [String: Int] = [:]
+        for s in samples where result[s.id] == nil {
+            let base = withParent[s.id] ?? s.displayName
+            var idx = (nextIndex[base] ?? 0) + 1
+            while usedLabels.contains("\(base) #\(idx)") {
+                idx += 1
+            }
+            nextIndex[base] = idx
+            let unique = "\(base) #\(idx)"
+            result[s.id] = unique
+            usedLabels.insert(unique)
+        }
+        return result
     }
 
     /// O(1) geometric check matching `computeROIStats != nil` without reading any pixel buffer.

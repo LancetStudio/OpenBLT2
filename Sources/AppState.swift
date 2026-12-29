@@ -177,6 +177,8 @@ final class AppState: ObservableObject {
             launchURLs.removeAll()
             if !urls.isEmpty { openURLs(urls) }
         } else {
+            batchExportTask?.cancel()
+            canCancelBusy = false
             showBatchExportSheet = false
             showingStoreOffer = false
             pendingURLs.removeAll()
@@ -574,23 +576,23 @@ final class AppState: ObservableObject {
         var nextY = r.minY
         var nextW = r.width
         var nextH = r.height
-        let maxW = max(2, shareROIAcrossSamples ? max(sample.width, Int(ceil(r.maxX))) : sample.width)
-        let maxH = max(2, shareROIAcrossSamples ? max(sample.height, Int(ceil(r.maxY))) : sample.height)
+        let maxW = max(1, shareROIAcrossSamples ? max(sample.width, Int(ceil(r.maxX))) : sample.width)
+        let maxH = max(1, shareROIAcrossSamples ? max(sample.height, Int(ceil(r.maxY))) : sample.height)
         switch axis {
         case .x:
-            let limit = max(0, sample.width - max(2, Int(r.width.rounded())))
+            let limit = max(0, sample.width - max(1, Int(r.width.rounded())))
             nextX = CGFloat(min(max(value, 0), shareROIAcrossSamples ? max(limit, Int(r.minX.rounded())) : limit))
         case .y:
-            let limit = max(0, sample.height - max(2, Int(r.height.rounded())))
+            let limit = max(0, sample.height - max(1, Int(r.height.rounded())))
             nextY = CGFloat(min(max(value, 0), shareROIAcrossSamples ? max(limit, Int(r.minY.rounded())) : limit))
         case .width:
-            let clampedW = CGFloat(min(max(value, 2), maxW))
+            let clampedW = CGFloat(min(max(value, 1), maxW))
             nextW = clampedW
             if !shareROIAcrossSamples && nextX + nextW > CGFloat(sample.width) {
                 nextX = max(0, CGFloat(sample.width) - nextW)
             }
         case .height:
-            let clampedH = CGFloat(min(max(value, 2), maxH))
+            let clampedH = CGFloat(min(max(value, 1), maxH))
             nextH = clampedH
             if !shareROIAcrossSamples && nextY + nextH > CGFloat(sample.height) {
                 nextY = max(0, CGFloat(sample.height) - nextH)
@@ -610,8 +612,8 @@ final class AppState: ObservableObject {
 
     func updateActiveROIRect(x: Int, y: Int, width: Int, height: Int) {
         guard canWork, !isBusy, !isCropping, let sample = activeSample, let roi = activeROI else { return }
-        let clampedW = min(max(width, 2), sample.width)
-        let clampedH = min(max(height, 2), sample.height)
+        let clampedW = min(max(width, 1), sample.width)
+        let clampedH = min(max(height, 1), sample.height)
         let clampedX = min(max(x, 0), max(0, sample.width - clampedW))
         let clampedY = min(max(y, 0), max(0, sample.height - clampedH))
         let next = ROIRegion(
@@ -1225,6 +1227,11 @@ final class AppState: ObservableObject {
         busyLabel = L10n.tr("正在导出 16 位原始 TIFF…")
         Task.detached(priority: .userInitiated) {
             do {
+                if Exporter.hasConflictingBrightfieldSibling(forLuminescenceURL: url) {
+                    throw ExportError.imageRenderFailed(
+                        L10n.tr("目标文件夹中已存在同名前缀的明场文件（_brightfield_raw16.tif/.tiff），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。")
+                    )
+                }
                 try Exporter.writeRaw16TIFF(
                     pixels: sample.luminescence, width: sample.width, height: sample.height, to: url)
                 await MainActor.run {
@@ -1410,8 +1417,12 @@ final class AppState: ObservableObject {
                     self.canCancelBusy = false
                     self.busyLabel = ""
                     if result.cancelled {
-                        self.statusBanner = L10n.fmt(
+                        let msg = L10n.fmt(
                             "已取消批量导出：保留已生成的 %lld 个文件 → %@", result.written, dir.lastPathComponent)
+                        self.statusBanner = msg
+                        if !self.canWork && result.written > 0 {
+                            self.presentAlert(title: L10n.tr("批量导出已中止"), message: msg)
+                        }
                     } else {
                         self.statusBanner = L10n.fmt(
                             "批量导出完成：共生成 %lld 个文件 → %@", result.written, dir.lastPathComponent)
@@ -1437,13 +1448,15 @@ final class AppState: ObservableObject {
         var snap = currentImageSettings
         snap.sanitize()
         var lines = ["Sample\tExposure_ms\tPixels\tTotalCounts\tNetAboveMin\tMean\tMax\tPopulationSD"]
+        let labels = ImageRenderer.disambiguatedDisplayLabels(for: targets)
         var exportedCount = 0
         for s in targets {
             let roi = shareROIAcrossSamples ? sharedROI : roisBySample[s.id]
             if let r = roi, let st = ImageRenderer.computeROIStats(sample: s, roi: r, settings: snap) {
                 let expStr = s.exposureMs.map(String.init) ?? ""
+                let sampleLabel = labels[s.id] ?? s.displayName
                 lines.append(
-                    "\(Exporter.escapeTSV(s.displayName))\t\(expStr)\t\(st.pixelCount)\t\(String(format: "%.1f", st.totalCounts))\t\(String(format: "%.1f", st.netTotalAboveMin))\t\(String(format: "%.2f", st.mean))\t\(st.maxVal)\t\(String(format: "%.2f", st.stdDev))"
+                    "\(Exporter.escapeTSV(sampleLabel))\t\(expStr)\t\(st.pixelCount)\t\(String(format: "%.1f", st.totalCounts))\t\(String(format: "%.1f", st.netTotalAboveMin))\t\(String(format: "%.2f", st.mean))\t\(st.maxVal)\t\(String(format: "%.2f", st.stdDev))"
                 )
                 exportedCount += 1
             }

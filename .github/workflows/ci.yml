@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: macos-26-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run VerifyCore
+        run: |
+          swiftc -parse-as-library \
+            -framework AppKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers \
+            Sources/Localization.swift Sources/Colormaps.swift Sources/BLT2Parser.swift \
+            Sources/ImageRenderer.swift Sources/Exporter.swift Tests/VerifyCore.swift \
+            -o /tmp/VerifyCore
+          /tmp/VerifyCore
+      - name: Run VerifyWorkspace
+        run: |
+          swiftc -parse-as-library \
+            -framework AppKit -framework SwiftUI -framework CoreGraphics -framework ImageIO \
+            -framework UniformTypeIdentifiers -framework Combine \
+            Sources/Localization.swift Sources/Colormaps.swift Sources/BLT2Parser.swift \
+            Sources/ImageRenderer.swift Sources/Exporter.swift Sources/AppState.swift \
+            Sources/CropEditor.swift Sources/WorkspaceStyle.swift Sources/ContentView.swift \
+            Tests/VerifyWorkspace.swift \
+            -o /tmp/VerifyWorkspace
+          /tmp/VerifyWorkspace
+      - name: Run VerifyStore (App Store entitlement model)
+        run: |
+          swiftc -parse-as-library -D OPENBLT2_APPSTORE \
+            -framework Foundation -framework Security -framework StoreKit \
+            Sources/Localization.swift Sources/StoreAccess.swift Sources/StorePurchases.swift \
+            Tests/VerifyStore.swift \
+            -o /tmp/VerifyStore
+          /tmp/VerifyStore
+      - name: Build OpenBLT2 macOS Release (unsigned)
+        run: |
+          xcodebuild \
+            -project OpenBLT2.xcodeproj \
+            -scheme OpenBLT2 \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_ALLOWED=NO \
+            build

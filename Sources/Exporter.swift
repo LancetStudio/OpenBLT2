@@ -187,12 +187,19 @@ enum Exporter {
     }
 
     private enum ExclusiveCommitResult {
-        case committed
+        case committed(movedTemp: Bool, destIdentity: FileIdentity)
         case exists
     }
 
     /// Atomically publishes a finished staged file to `destURL` without ever overwriting an existing file.
-    private static func commitStagedFileExclusively(from tempURL: URL, to destURL: URL) throws -> ExclusiveCommitResult {
+    /// Captures the staged inode BEFORE rename/link (or from open fd via fstat on copy fallback) so rollback
+    /// can strictly prove file identity without a post-commit TOCTOU window.
+    private static func commitStagedFileExclusively(
+        from tempURL: URL, to destURL: URL, keepTempOnCopyOrLink: Bool = false
+    ) throws -> ExclusiveCommitResult {
+        guard let tempIdentity = fileIdentity(of: tempURL) else {
+            throw ExportError.writeFailed(tempURL)
+        }
         let renameErr: Int32 = tempURL.withUnsafeFileSystemRepresentation { src in
             destURL.withUnsafeFileSystemRepresentation { dst in
                 guard let src, let dst else { return EINVAL }
@@ -202,7 +209,9 @@ enum Exporter {
                 return errno
             }
         }
-        if renameErr == 0 { return .committed }
+        if renameErr == 0 {
+            return .committed(movedTemp: true, destIdentity: tempIdentity)
+        }
         if renameErr == EEXIST { return .exists }
 
         // Fallback for non-APFS/network filesystems that do not support RENAME_EXCL: atomic POSIX hard-link + unlink.
@@ -215,8 +224,8 @@ enum Exporter {
                 }
             }
             if linkErr == 0 {
-                try? FileManager.default.removeItem(at: tempURL)
-                return .committed
+                if !keepTempOnCopyOrLink { try? FileManager.default.removeItem(at: tempURL) }
+                return .committed(movedTemp: false, destIdentity: tempIdentity)
             }
             if linkErr == EEXIST { return .exists }
             // Final fallback for filesystems without hard links (e.g. FAT32/exFAT): exclusive create + write.
@@ -233,7 +242,9 @@ enum Exporter {
                     if errno == EEXIST { return .exists }
                     throw ExportError.destinationCreationFailed(destURL)
                 }
-                let ok: Bool = data.withUnsafeBytes { rawBuf in
+                var st = stat()
+                let fstatOK = Darwin.fstat(fd, &st) == 0
+                let ok: Bool = fstatOK && data.withUnsafeBytes { rawBuf in
                     guard let base = rawBuf.baseAddress else { return true }
                     var remaining = rawBuf.count
                     var offset = 0
@@ -249,13 +260,22 @@ enum Exporter {
                     }
                     return true
                 }
+                let synced = ok && (Darwin.fsync(fd) == 0 || errno == ENOTSUP || errno == EINVAL)
                 let closed = Darwin.close(fd) == 0
-                if !ok || !closed {
-                    try? FileManager.default.removeItem(at: destURL)
+                if !fstatOK || !synced || !closed {
+                    if fstatOK {
+                        let createdID = FileIdentity(dev: st.st_dev, ino: st.st_ino)
+                        if fileIdentity(of: destURL) == createdID {
+                            try? FileManager.default.removeItem(at: destURL)
+                        }
+                    } else {
+                        try? FileManager.default.removeItem(at: destURL)
+                    }
                     throw ExportError.writeFailed(destURL)
                 }
-                try? FileManager.default.removeItem(at: tempURL)
-                return .committed
+                let destID = FileIdentity(dev: st.st_dev, ino: st.st_ino)
+                if !keepTempOnCopyOrLink { try? FileManager.default.removeItem(at: tempURL) }
+                return .committed(movedTemp: false, destIdentity: destID)
             }
         }
         throw ExportError.writeFailed(destURL)
@@ -307,35 +327,42 @@ enum Exporter {
 
     /// Atomically commits all staged outputs of one sample under a single collision-free base name so
     /// companion layers (e.g. luminescence + brightfield) and CSV metadata never diverge on concurrent races.
+    /// Returns `nil` if cancelled before or during the group commit (rolling back any partial commit).
     private static func commitSampleGroupAtomically(
         staged: [(suffix: String, tempURL: URL)],
         guardSuffixes: [String],
         initialBase: String,
-        in directory: URL
-    ) throws -> String {
+        in directory: URL,
+        isCancelled: () -> Bool = { false }
+    ) throws -> String? {
         guard !staged.isEmpty else { return initialBase }
         let fm = FileManager.default
-        let tempIdentities = staged.map { fileIdentity(of: $0.tempURL) }
         for attempt in 1...10_000 {
+            if isCancelled() { return nil }
             let candidate = attempt == 1 ? initialBase : "\(initialBase)_\(attempt)"
             let existingLower = existingDirectoryLowercasedNames(in: directory)
             if guardSuffixes.contains(where: { existingLower.contains("\(candidate)\($0)".lowercased()) }) {
                 continue
             }
-            var committed: [(tempURL: URL, destURL: URL, identity: FileIdentity?)] = []
+            var committed: [(tempURL: URL, destURL: URL, movedTemp: Bool, identity: FileIdentity)] = []
             var collided = false
+            var cancelledMidGroup = false
 
             func rollbackCommitted() -> [String] {
                 var leftovers: [String] = []
                 for pair in committed.reversed() {
-                    if let expectedID = pair.identity, let currentID = fileIdentity(of: pair.destURL),
-                        currentID != expectedID
-                    {
+                    // Fail closed if identity cannot be verified or no longer matches the committed file.
+                    guard let currentID = fileIdentity(of: pair.destURL), currentID == pair.identity else {
                         leftovers.append(pair.destURL.lastPathComponent)
                         continue
                     }
                     do {
-                        try fm.moveItem(at: pair.destURL, to: pair.tempURL)
+                        if pair.movedTemp {
+                            try fm.moveItem(at: pair.destURL, to: pair.tempURL)
+                        } else {
+                            // Hard-link or O_EXCL copy kept `tempURL` intact for clean retry.
+                            try fm.removeItem(at: pair.destURL)
+                        }
                     } catch {
                         leftovers.append(pair.destURL.lastPathComponent)
                     }
@@ -344,11 +371,15 @@ enum Exporter {
             }
 
             do {
-                for (index, item) in staged.enumerated() {
+                for item in staged {
+                    if isCancelled() {
+                        cancelledMidGroup = true
+                        break
+                    }
                     let destURL = directory.appendingPathComponent("\(candidate)\(item.suffix)")
-                    switch try commitStagedFileExclusively(from: item.tempURL, to: destURL) {
-                    case .committed:
-                        committed.append((item.tempURL, destURL, tempIdentities[index]))
+                    switch try commitStagedFileExclusively(from: item.tempURL, to: destURL, keepTempOnCopyOrLink: true) {
+                    case .committed(let movedTemp, let destIdentity):
+                        committed.append((item.tempURL, destURL, movedTemp, destIdentity))
                     case .exists:
                         collided = true
                     }
@@ -363,7 +394,31 @@ enum Exporter {
                 }
                 throw error
             }
+            if cancelledMidGroup {
+                let leftovers = rollbackCommitted()
+                if !leftovers.isEmpty {
+                    throw ExportError.imageRenderFailed(
+                        L10n.fmt("导出回滚失败，目标目录可能残留部分文件：%@", leftovers.joined(separator: ", "))
+                    )
+                }
+                return nil
+            }
             if !collided {
+                var tempLeftovers: [String] = []
+                for pair in committed where !pair.movedTemp {
+                    do {
+                        try fm.removeItem(at: pair.tempURL)
+                    } catch {
+                        if fm.fileExists(atPath: pair.tempURL.path) {
+                            tempLeftovers.append(pair.tempURL.lastPathComponent)
+                        }
+                    }
+                }
+                if !tempLeftovers.isEmpty {
+                    throw ExportError.imageRenderFailed(
+                        L10n.fmt("临时文件清理失败，目标目录可能残留临时文件：%@", tempLeftovers.joined(separator: ", "))
+                    )
+                }
                 return candidate
             }
             let leftovers = rollbackCommitted()
@@ -404,6 +459,43 @@ enum Exporter {
         case .tiff:
             try writeTIFF(image, to: url, dpi: dpi)
         }
+    }
+
+    /// Returns true if saving a standalone luminescence TIFF to `url` would collide with an existing
+    /// companion brightfield TIFF in the same folder under either OpenBLT2 (`*_luminescence_raw16`,
+    /// including empty prefix) or instrument (`*-in vivo luminescence...-raw[...]`) pairing rules.
+    static func hasConflictingBrightfieldSibling(forLuminescenceURL url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        guard ext == "tif" || ext == "tiff" else { return false }
+        let stem = url.deletingPathExtension().lastPathComponent
+        let lowerStem = stem.lowercased()
+        let expectedLowerStem: String
+        let expectedCaseStem: String
+        if let r = lowerStem.range(of: "-in vivo luminescence"),
+           let end = lowerStem.range(of: "-raw[", options: .backwards),
+           r.upperBound <= end.lowerBound
+        {
+            expectedLowerStem = String(lowerStem[..<r.lowerBound]) + "-in vivo brightfield" + String(lowerStem[r.upperBound..<end.lowerBound])
+            let loOffset = lowerStem.distance(from: lowerStem.startIndex, to: r.lowerBound)
+            let upOffset = lowerStem.distance(from: lowerStem.startIndex, to: r.upperBound)
+            let endOffset = lowerStem.distance(from: lowerStem.startIndex, to: end.lowerBound)
+            let sLo = stem.index(stem.startIndex, offsetBy: loOffset)
+            let sUp = stem.index(stem.startIndex, offsetBy: upOffset)
+            let sEnd = stem.index(stem.startIndex, offsetBy: endOffset)
+            expectedCaseStem = String(stem[..<sLo]) + "-In vivo Brightfield" + String(stem[sUp..<sEnd])
+        } else if lowerStem.hasSuffix("_luminescence_raw16") {
+            let keepLen = stem.count - "_luminescence_raw16".count
+            expectedLowerStem = String(lowerStem.prefix(keepLen)) + "_brightfield_raw16"
+            expectedCaseStem = String(stem.prefix(keepLen)) + "_brightfield_raw16"
+        } else {
+            return false
+        }
+        let targetsLower: Set<String> = ["\(expectedLowerStem).tif", "\(expectedLowerStem).tiff"]
+        let dir = url.deletingLastPathComponent()
+        let existingLower = existingDirectoryLowercasedNames(in: dir)
+        if !targetsLower.isDisjoint(with: existingLower) { return true }
+        let probeNames = Set(["\(expectedLowerStem).tif", "\(expectedLowerStem).tiff", "\(expectedCaseStem).tif", "\(expectedCaseStem).tiff"])
+        return probeNames.contains { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path) }
     }
 
     static func writeRaw16TIFF(pixels: [UInt16], width: Int, height: Int, to url: URL) throws {
@@ -709,8 +801,16 @@ enum Exporter {
                     }
 
                     if isCancelled() { cleanupStaged(); return BatchExportResult(written: count, cancelled: true) }
-                    let exportBase = try commitSampleGroupAtomically(
-                        staged: staged, guardSuffixes: suffixes, initialBase: initialBase, in: directory)
+                    guard let exportBase = try commitSampleGroupAtomically(
+                        staged: staged,
+                        guardSuffixes: suffixes,
+                        initialBase: initialBase,
+                        in: directory,
+                        isCancelled: isCancelled
+                    ) else {
+                        cleanupStaged()
+                        return BatchExportResult(written: count, cancelled: true)
+                    }
                     count += staged.count
                     staged.removeAll()
 

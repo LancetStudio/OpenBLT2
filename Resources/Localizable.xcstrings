@@ -907,6 +907,23 @@
         }
       }
     },
+    "TIFF 描述标签异常或过大，无法确认图像来源。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The TIFF description tag is malformed or too large to verify image provenance."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TIFF 描述标签异常或过大，无法确认图像来源。"
+          }
+        }
+      }
+    },
     "TIFF 文件头不完整。": {
       "extractionState": "manual",
       "localizations": {
@@ -1413,6 +1430,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "不透明度"
+          }
+        }
+      }
+    },
+    "临时文件清理失败，目标目录可能残留临时文件：%@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to clean up temporary files; leftover files may remain in the destination folder: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "临时文件清理失败，目标目录可能残留临时文件：%@"
           }
         }
       }
@@ -2739,6 +2773,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "定量仅支持原始 16 位无符号灰度 TIFF（当前为 %@），拒绝自动位深缩放。"
+          }
+        }
+      }
+    },
+    "定量仅支持原始仪器 16 位灰度图，已拒绝 Open WB 派生的显示副本。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quantification requires raw 16-bit instrument grayscale TIFFs; Open WB derived display copies are rejected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定量仅支持原始仪器 16 位灰度图，已拒绝 Open WB 派生的显示副本。"
           }
         }
       }
@@ -4284,6 +4335,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "批量导出完成：共生成 %lld 个文件 → %@"
+          }
+        }
+      }
+    },
+    "批量导出已中止": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batch Export Stopped"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量导出已中止"
           }
         }
       }
@@ -6433,6 +6501,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "白底黑字"
+          }
+        }
+      }
+    },
+    "目标文件夹中已存在同名前缀的明场文件（_brightfield_raw16.tif/.tiff），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A companion brightfield file (_brightfield_raw16.tif/.tiff) with the same prefix already exists in the target folder and could mispair on next open. Please choose another filename or folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标文件夹中已存在同名前缀的明场文件（_brightfield_raw16.tif/.tiff），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。"
           }
         }
       }

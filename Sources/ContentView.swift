@@ -225,42 +225,52 @@ struct ContentView: View {
         } isTargeted: { active in
             isDropTargeted = active && !state.isCropping && !state.isBusy
         }
-        // Fine-grained reactive updates: only re-render what actually changed
-        .onChange(of: state.previewSettings.pixelKey) { _, _ in
-            state.scheduleSingleRender(debounceMs: 12)
-        }
-        .onChange(of: state.displaySettings.pixelKey) { _, _ in
-            state.scheduleGridRender(debounceMs: 45)
-        }
-        .onChange(of: state.displaySettings.colorbarKey) { _, _ in
-            state.scheduleColorbarRender(debounceMs: 12)
-        }
-        .onChange(of: state.displayMode) { _, _ in state.scheduleColorbarRender(debounceMs: 0) }
-        .onChange(of: state.activeSampleID) { _, _ in
-            state.scheduleSingleRender(debounceMs: 0)
-            state.scheduleColorbarRender(debounceMs: 0)
-        }
-        .onChange(of: state.viewMode) { _, newMode in
-            if newMode == .single {
-                state.scheduleSingleRender(debounceMs: 0)
+        .modifier(ContentViewObservers(state: state))
+    }
+}
+
+private struct ContentViewObservers: ViewModifier {
+    @ObservedObject var state: AppState
+
+    private var errorAlertPresented: Binding<Bool> {
+        Binding(
+            get: { state.errorMessage != nil },
+            set: { if !$0 { state.errorMessage = nil } }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // Fine-grained reactive updates: only re-render what actually changed
+            .onChange(of: state.previewSettings.pixelKey) { _, _ in
+                state.scheduleSingleRender(debounceMs: 12)
             }
-            state.scheduleColorbarRender(debounceMs: 0)
-            state.scheduleGridRender(debounceMs: 0)
-        }
-        .sheet(isPresented: $state.showBatchExportSheet) {
-            BatchExportSheet(state: state)
-        }
-        .alert(
-            state.alertTitle,
-            isPresented: Binding(
-                get: { state.errorMessage != nil },
-                set: { if !$0 { state.errorMessage = nil } }
-            )
-        ) {
-            Button(L10n.tr("确定"), role: .cancel) { state.errorMessage = nil }
-        } message: {
-            Text(state.errorMessage ?? "")
-        }
+            .onChange(of: state.displaySettings.pixelKey) { _, _ in
+                state.scheduleGridRender(debounceMs: 45)
+            }
+            .onChange(of: state.displaySettings.colorbarKey) { _, _ in
+                state.scheduleColorbarRender(debounceMs: 12)
+            }
+            .onChange(of: state.displayMode) { _, _ in state.scheduleColorbarRender(debounceMs: 0) }
+            .onChange(of: state.activeSampleID) { _, _ in
+                state.scheduleSingleRender(debounceMs: 0)
+                state.scheduleColorbarRender(debounceMs: 0)
+            }
+            .onChange(of: state.viewMode) { _, newMode in
+                if newMode == .single {
+                    state.scheduleSingleRender(debounceMs: 0)
+                }
+                state.scheduleColorbarRender(debounceMs: 0)
+                state.scheduleGridRender(debounceMs: 0)
+            }
+            .sheet(isPresented: $state.showBatchExportSheet) {
+                BatchExportSheet(state: state)
+            }
+            .alert(state.alertTitle, isPresented: errorAlertPresented) {
+                Button(L10n.tr("确定"), role: .cancel) { state.errorMessage = nil }
+            } message: {
+                Text(state.errorMessage ?? "")
+            }
     }
 }
 
@@ -713,13 +723,21 @@ struct SingleViewerPane: View {
                     let sy = min(max(value.startLocation.y / max(displaySize.height, 1), 0), 1)
                     let cx = min(max(value.location.x / max(displaySize.width, 1), 0), 1)
                     let cy = min(max(value.location.y / max(displaySize.height, 1), 0), 1)
-                    let px0 = Double(crop.x0) + min(sx, cx) * Double(crop.w)
-                    let py0 = Double(crop.y0) + min(sy, cy) * Double(crop.h)
-                    let pw = abs(cx - sx) * Double(crop.w)
-                    let ph = abs(cy - sy) * Double(crop.h)
+                    let rawMinX = Double(crop.x0) + min(sx, cx) * Double(crop.w)
+                    let rawMinY = Double(crop.y0) + min(sy, cy) * Double(crop.h)
+                    let rawMaxX = Double(crop.x0) + max(sx, cx) * Double(crop.w)
+                    let rawMaxY = Double(crop.y0) + max(sy, cy) * Double(crop.h)
+                    let minAllowedX = max(0, min(sample.width - 1, crop.x0))
+                    let maxAllowedX = max(minAllowedX + 1, min(sample.width, crop.x0 + crop.w))
+                    let minAllowedY = max(0, min(sample.height - 1, crop.y0))
+                    let maxAllowedY = max(minAllowedY + 1, min(sample.height, crop.y0 + crop.h))
+                    let x0 = max(minAllowedX, min(maxAllowedX - 1, Int(rawMinX.rounded())))
+                    let y0 = max(minAllowedY, min(maxAllowedY - 1, Int(rawMinY.rounded())))
+                    let x1 = max(x0 + 1, min(maxAllowedX, Int(rawMaxX.rounded())))
+                    let y1 = max(y0 + 1, min(maxAllowedY, Int(rawMaxY.rounded())))
                     roiDragDraft = ROIRegion(
                         shape: state.activeTool,
-                        pixelRect: CGRect(x: px0, y: py0, width: pw, height: ph)
+                        pixelRect: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
                     )
                 }
             }
@@ -856,6 +874,7 @@ struct GridViewerPane: View {
 
     var body: some View {
         let targets = state.selectedSamples
+        let displayLabels = ImageRenderer.disambiguatedDisplayLabels(for: targets)
         let cols = Array(
             repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(targets.count, state.settings.gridColumns))
         )
@@ -873,6 +892,7 @@ struct GridViewerPane: View {
                         ForEach(targets) { sample in
                             GridSampleTile(
                                 sample: sample,
+                                displayTitle: displayLabels[sample.id] ?? sample.displayName,
                                 image: state.gridImages[sample.id],
                                 isActive: state.activeSample?.id == sample.id,
                                 showTitle: state.settings.showSampleTitleInGrid,
@@ -899,6 +919,7 @@ struct GridViewerPane: View {
 
 private struct GridSampleTile: View {
     let sample: BLT2Sample
+    let displayTitle: String
     let image: CGImage?
     let isActive: Bool
     let showTitle: Bool
@@ -911,7 +932,7 @@ private struct GridSampleTile: View {
     var body: some View {
         VStack(spacing: 4) {
             if showTitle {
-                Text(sample.displayName)
+                Text(displayTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -1372,13 +1393,14 @@ struct InspectorView: View {
             ))
             .disabled(luminescenceDisabled || effectiveMode == .cutout)
 
+            let overlayBlendDisabled = luminescenceDisabled || effectiveMode == .luminescence
             adjustment(
                 L10n.tr("不透明度"),
                 value: $state.settings.lumOpacity,
                 range: 0.1...1,
                 readout: state.settings.lumOpacity.formatted(.percent.precision(.fractionLength(0)))
             )
-            .disabled(luminescenceDisabled)
+            .disabled(overlayBlendDisabled)
 
             adjustment(
                 L10n.tr("边缘柔化"),
@@ -1386,7 +1408,7 @@ struct InspectorView: View {
                 range: 0...0.25,
                 readout: state.settings.softEdgeFeather.formatted(.percent.precision(.fractionLength(0)))
             )
-            .disabled(luminescenceDisabled || !transparentActive)
+            .disabled(overlayBlendDisabled || !transparentActive)
 
             Divider()
 
