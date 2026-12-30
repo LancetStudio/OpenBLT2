@@ -58,6 +58,7 @@ struct BLT2Sample: Identifiable, Sendable, Equatable {
     let lumActualMax: UInt16
     let exposureMs: UInt32?
     let bfExposureMs: UInt32?
+    var brightfieldURL: URL? = nil
     var retainedBrightfield = false
 
     var pixelBytes: Int { (luminescence.count + (brightfield?.count ?? 0)) * 2 }
@@ -269,12 +270,12 @@ enum BLT2Parser {
     private static func matchingBrightfield(for raw: URL, among files: [URL]) -> URL? {
         let stem = raw.deletingPathExtension().lastPathComponent.lowercased()
         let expected: String
-        if let r = stem.range(of: "-in vivo luminescence"), let end = stem.range(of: "-raw[", options: .backwards),
+        if stem.hasSuffix("_luminescence_raw16") {
+            expected = String(stem.dropLast("_luminescence_raw16".count)) + "_brightfield_raw16"
+        } else if let r = stem.range(of: "-in vivo luminescence"), let end = stem.range(of: "-raw[", options: .backwards),
             r.upperBound <= end.lowerBound
         {
             expected = stem[..<r.lowerBound] + "-in vivo brightfield" + stem[r.upperBound..<end.lowerBound]
-        } else if stem.hasSuffix("_luminescence_raw16") {
-            expected = String(stem.dropLast("_luminescence_raw16".count)) + "_brightfield_raw16"
         } else {
             return nil
         }
@@ -288,11 +289,13 @@ enum BLT2Parser {
 
     private static func isLikelyBrightfieldFilename(_ url: URL) -> Bool {
         let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-        if stem.contains("-in vivo luminescence") || stem.hasSuffix("_luminescence_raw16") {
+        if stem.hasSuffix("_brightfield_raw16") {
+            return true
+        }
+        if stem.hasSuffix("_luminescence_raw16") || stem.contains("-in vivo luminescence") {
             return false
         }
         if stem.contains("-in vivo brightfield")
-            || stem.hasSuffix("_brightfield_raw16")
             || stem.hasSuffix("_brightfield")
             || stem.hasSuffix("-brightfield")
             || stem == "brightfield"
@@ -399,7 +402,8 @@ enum BLT2Parser {
             lumActualMin: lumMin,
             lumActualMax: lumMax,
             exposureMs: nil,
-            bfExposureMs: nil
+            bfExposureMs: nil,
+            brightfieldURL: bfPixels != nil ? resolvedBFURL : nil
         )
     }
 
@@ -844,7 +848,8 @@ enum BLT2Parser {
                     return L10n.tr("TIFF 描述标签异常或过大，无法确认图像来源。")
                 }
                 if let desc = imageDescription?.lowercased(),
-                    desc.contains("open wb derived") || desc.contains("magic wb derived") || desc.contains("magic wb simulation")
+                    desc.contains("open wb derived") || desc.contains("magic wb derived")
+                    || desc.contains("open wb simulation") || desc.contains("magic wb simulation")
                 {
                     return L10n.tr("定量仅支持原始仪器 16 位灰度图，已拒绝 Open WB 派生的显示副本。")
                 }

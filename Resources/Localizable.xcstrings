@@ -91,6 +91,23 @@
         }
       }
     },
+    "不能覆盖当前已打开的原始数据文件「%@」，请另存为其他文件名或目录。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot overwrite the currently opened raw source file “%@”. Please choose a different filename or folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不能覆盖当前已打开的原始数据文件「%@」，请另存为其他文件名或目录。"
+          }
+        }
+      }
+    },
     "%@ 无法解码": {
       "extractionState": "manual",
       "localizations": {

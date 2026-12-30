@@ -8,7 +8,7 @@
 
 ## 下载与安装
 
-[下载 OpenBLT2 1.0.4（通用 DMG）](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.4/OpenBLT2-1.0.4-macOS-universal-unsigned.dmg) · [SHA-256 校验值](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.4/SHA256SUMS.txt)
+[下载 OpenBLT2 1.0.5（通用 DMG）](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.5/OpenBLT2-1.0.5-macOS-universal-unsigned.dmg) · [SHA-256 校验值](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.5/SHA256SUMS.txt)
 
 - **GitHub 社区版**：免费开放全部功能，无试用期、无 StoreKit 依赖、无内购。打开 DMG 后将 OpenBLT2 拖到「应用程序」。此版本仅作本地签名，未使用 Apple 开发者证书，也未经公证，macOS 可能会阻止首次打开；请核对下载来源和 SHA-256 校验值，并参阅 [Apple 安全提示](https://support.apple.com/zh-cn/102445)。
 - **Mac App Store 版**：通过 Apple StoreKit 验证购买（仅首次领取试用、购买或恢复购买时需要连接 Apple）。确认领取 3 天免费试用后，全部功能可用 72 小时，**到期不会自动扣费**。中国大陆永久解锁定价为一次性 ¥38（其他地区以当地商店显示为准），无订阅，支持随时恢复购买。
@@ -17,7 +17,7 @@
 
 ## 使用说明
 
-1. **导入样本**：打开或拖入 `.blt2` 文件、单通道无符号 16 位原始发光 TIFF 或实验文件夹（向下扫描两层；同一目录存在 `.blt2` 时优先读取）。左侧列表支持拖动、右键或 `⌥⌘↑` / `⌥⌘↓` 手动调整顺序，拼图与批量导出顺序同步更新。
+1. **导入样本**：打开或拖入 `.blt2` 文件、单通道无符号 16 位原始发光 TIFF 或实验文件夹（向下扫描两层；同一目录存在 `.blt2` 时优先读取，否则自动识别文件名含 `-raw` 或以 `_luminescence_raw16` 结尾的原始 TIFF；其他命名的单通道 16 位 TIFF 请直接选中文件打开）。左侧列表支持拖动、右键或 `⌥⌘↑` / `⌥⌘↓` 手动调整顺序，拼图与批量导出顺序同步更新。
 2. **TIFF 配对与重载**：定量导入严格校验原始单通道无符号 16 位灰度（`BlackIsZero`）TIFF，自动拒绝截断文件、非 16 位缩放图、有符号或反相图像。如需叠加明场，请同时选中配对文件或打开所在文件夹。重新打开同一路径会刷新像素；若图像尺寸改变，将自动清除该样本失效的单图 ROI 及对应撤销记录。
 3. **标尺配色与导出**：右侧可调线性/对数标尺与多种伪彩方案。拼图模式始终采用全组统一标尺且不覆盖单图偏好。单图与批量导出均支持 300 DPI PNG 与无损 LZW 300 DPI TIFF（组合图、叠图、发光图、透明层、明场图、独立标尺、多样本拼图），并支持无损 16 位原始 TIFF 与带 UTF-8 BOM 的 CSV 元数据表（Excel 直接打开中文不乱码）。
 4. **ROI 定量测量**：切到右侧「定量」页签（`⇧⌘R`）选择椭圆或矩形后在单图上拖动框选，拖框内可按原图整像素平移；亦可使用数值输入框（X / Y / 宽 / 高）与方向微调按钮，满足键盘与旁白无障碍操作。共用 ROI 使用原图坐标，不执行图像配准。支持一键复制 TSV 表格到 Excel / GraphPad Prism（`⇧⌘C`）。裁切、排序与 ROI 调整支持 `⌘Z` / `⇧⌘Z` 撤销重做，且在编辑输入框时保留原生文本撤销。

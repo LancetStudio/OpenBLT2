@@ -349,6 +349,25 @@ struct VerifyWorkspace {
         precondition(L10n.resolvedLocalization(for: .system, systemLanguages: ["en-US"]) == "en")
         precondition(L10n.resolvedLocalization(for: .system, systemLanguages: ["zh-Hans-CN"]) == "zh-Hans")
 
+        // BLT-11: Repeated oversized width edits on shared ROI do not creep past image dimensions,
+        // and single-file export guard rejects overwriting currently loaded source files.
+        state.clearAllSamples()
+        let tiny2x2 = dir.appendingPathComponent("Tiny2x2_luminescence_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: [100, 200, 300, 400], width: 2, height: 2, to: tiny2x2)
+        try await load([tiny2x2])
+        state.setShareROIAcrossSamples(true)
+        state.setActiveROI(ROIRegion(shape: .rectangle, pixelRect: CGRect(x: 1, y: 0, width: 1, height: 1)))
+        for _ in 0..<4 {
+            state.updateActiveROICoordinate(.width, to: 20)
+        }
+        precondition(state.sharedROI?.pixelRect.width == 2,
+                     "BLT-11: shared ROI width crept to \(state.sharedROI?.pixelRect.width ?? -1)")
+        precondition(!state.canExportSingleFile(to: tiny2x2),
+                     "BLT-11: single-file export allowed overwriting loaded source TIFF")
+        precondition(state.canExportSingleFile(to: dir.appendingPathComponent("Tiny2x2_overlay.tif")),
+                     "BLT-11: single-file export falsely rejected distinct destination")
+        state.setShareROIAcrossSamples(false)
+
         state.clearAllSamples()
         precondition(state.settings.crop == .full && !state.canUndo && !state.canRedo)
         print("PASS: reload, pairing, ROI invalidation, undo pruning, grid crop, keyboard/single-axis ROI, errors, batch options, copy scopes, shared ROI, scale isolation and bilingual API")

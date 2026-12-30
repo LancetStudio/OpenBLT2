@@ -1031,6 +1031,46 @@ struct VerifyCore {
         )
         let clashLabels = ImageRenderer.disambiguatedDisplayLabels(for: [sameParent1, sameParent2, preNamed])
         try require(Set(clashLabels.values).count == 3, "BLT-07 R2: generated #1 collided with existing name: \(clashLabels)")
-        print("12) Dual-model audit regressions (BLT-01, BLT-03, BLT-05, BLT-06, BLT-07) passed")
+
+        // BLT-08: Exported _brightfield_raw16 / _luminescence_raw16 suffix takes precedence over embedded instrument naming.
+        let nestedDir = dir.appendingPathComponent("nested-export-reimport", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: false)
+        let nestedLum = nestedDir.appendingPathComponent("Mouse-In vivo luminescence[1]-raw[600,9600]_luminescence_raw16.tif")
+        let nestedBF = nestedDir.appendingPathComponent("Mouse-In vivo luminescence[1]-raw[600,9600]_brightfield_raw16.tif")
+        let otherInstrBF = nestedDir.appendingPathComponent("Mouse-In vivo brightfield[1].tif")
+        try Exporter.writeRaw16TIFF(pixels: [1300, 1300, 1300, 1300], width: 2, height: 2, to: nestedLum)
+        try Exporter.writeRaw16TIFF(pixels: [4000, 4000, 4000, 4000], width: 2, height: 2, to: nestedBF)
+        try Exporter.writeRaw16TIFF(pixels: [5000, 5000, 5000, 5000], width: 2, height: 2, to: otherInstrBF)
+        let (reimported, reimportErrs) = BLT2Parser.discoverAndLoad(urls: [nestedDir])
+        try require(reimportErrs.isEmpty && reimported.count == 1,
+                    "BLT-08: exported _brightfield_raw16 misclassified as luminescence (count=\(reimported.count), errs=\(reimportErrs))")
+        try require(reimported[0].luminescence == [1300, 1300, 1300, 1300] && reimported[0].brightfield == [4000, 4000, 4000, 4000],
+                    "BLT-08: paired wrong brightfield (got bf=\(reimported[0].brightfield?.first ?? 0))")
+        try require((try? BLT2Parser.parseTIFFPair(rawURL: nestedBF)) == nil,
+                    "BLT-08: direct parseTIFFPair accepted _brightfield_raw16 as luminescence")
+        let siblingOnlyDir = dir.appendingPathComponent("nested-sibling-check", isDirectory: true)
+        try FileManager.default.createDirectory(at: siblingOnlyDir, withIntermediateDirectories: false)
+        try Exporter.writeRaw16TIFF(pixels: [5000, 5000, 5000, 5000], width: 2, height: 2,
+                                    to: siblingOnlyDir.appendingPathComponent("Mouse-In vivo brightfield[1].tif"))
+        try require(!Exporter.hasConflictingBrightfieldSibling(
+            forLuminescenceURL: siblingOnlyDir.appendingPathComponent("Mouse-In vivo luminescence[1]-raw[600,9600]_luminescence_raw16.tif")),
+            "BLT-08: _luminescence_raw16 falsely collided with instrument brightfield")
+
+        // BLT-09: Both Open WB SIMULATION and Magic WB SIMULATION TIFFs are rejected for quantification.
+        for simBadge in ["Open WB SIMULATION", "Magic WB SIMULATION"] {
+            let simURL = dir.appendingPathComponent("sim_\(simBadge.replacingOccurrences(of: " ", with: "_")).tif")
+            try makeTag270TIFF(Data((simBadge + "\0").utf8)).write(to: simURL)
+            try require((try? BLT2Parser.parseTIFFPair(rawURL: simURL)) == nil,
+                        "BLT-09: accepted \(simBadge) TIFF as quantitative raw")
+        }
+
+        // BLT-10: Single-file export refuses overwriting any loaded raw or companion brightfield source file.
+        try require(Exporter.wouldOverwriteLoadedSource(nestedLum, loadedSourceURLs: [nestedLum, nestedBF]),
+                    "BLT-10: missed direct overwrite of loaded luminescence source")
+        try require(Exporter.wouldOverwriteLoadedSource(nestedBF, loadedSourceURLs: [nestedLum, nestedBF]),
+                    "BLT-10: missed direct overwrite of loaded companion brightfield source")
+        try require(!Exporter.wouldOverwriteLoadedSource(dir.appendingPathComponent("safe_export.tif"), loadedSourceURLs: [nestedLum, nestedBF]),
+                    "BLT-10: false positive overwrite block for new export file")
+        print("12) Dual-model audit regressions (BLT-01..BLT-10) passed")
     }
 }

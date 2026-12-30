@@ -576,14 +576,16 @@ final class AppState: ObservableObject {
         var nextY = r.minY
         var nextW = r.width
         var nextH = r.height
-        let maxW = max(1, shareROIAcrossSamples ? max(sample.width, Int(ceil(r.maxX))) : sample.width)
-        let maxH = max(1, shareROIAcrossSamples ? max(sample.height, Int(ceil(r.maxY))) : sample.height)
+        let sharedMaxW = shareROIAcrossSamples ? max(sample.width, samples.map(\.width).max() ?? sample.width) : sample.width
+        let sharedMaxH = shareROIAcrossSamples ? max(sample.height, samples.map(\.height).max() ?? sample.height) : sample.height
+        let maxW = max(1, shareROIAcrossSamples ? max(sharedMaxW, Int(ceil(r.width))) : sample.width)
+        let maxH = max(1, shareROIAcrossSamples ? max(sharedMaxH, Int(ceil(r.height))) : sample.height)
         switch axis {
         case .x:
-            let limit = max(0, sample.width - max(1, Int(r.width.rounded())))
+            let limit = max(0, sharedMaxW - max(1, Int(r.width.rounded())))
             nextX = CGFloat(min(max(value, 0), shareROIAcrossSamples ? max(limit, Int(r.minX.rounded())) : limit))
         case .y:
-            let limit = max(0, sample.height - max(1, Int(r.height.rounded())))
+            let limit = max(0, sharedMaxH - max(1, Int(r.height.rounded())))
             nextY = CGFloat(min(max(value, 0), shareROIAcrossSamples ? max(limit, Int(r.minY.rounded())) : limit))
         case .width:
             let clampedW = CGFloat(min(max(value, 1), maxW))
@@ -1071,6 +1073,25 @@ final class AppState: ObservableObject {
         }
     }
 
+    var loadedSourceURLs: [URL] {
+        samples.flatMap { sample in
+            var urls = [sample.url]
+            if let bfURL = sample.brightfieldURL { urls.append(bfURL) }
+            return urls
+        }
+    }
+
+    func canExportSingleFile(to url: URL) -> Bool {
+        if Exporter.wouldOverwriteLoadedSource(url, loadedSourceURLs: loadedSourceURLs) {
+            presentAlert(
+                title: L10n.tr("无法导出"),
+                message: ExportError.refusesOverwritingLoadedSource(url).localizedDescription
+            )
+            return false
+        }
+        return true
+    }
+
     func exportCompositeWithScale(format: ExportImageFormat? = nil) {
         guard canWork, !isBusy, !isCropping else { return }
         guard let sample = activeSample else { return }
@@ -1087,6 +1108,8 @@ final class AppState: ObservableObject {
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard canExportSingleFile(to: url) else { return }
+        let protectedSources = loadedSourceURLs
 
         isBusy = true
         busyProgress = nil
@@ -1094,6 +1117,7 @@ final class AppState: ObservableObject {
         busyLabel = L10n.fmt("正在导出组合图（%@）…", fmt.rawValue)
         Task.detached(priority: .userInitiated) {
             do {
+                try Exporter.assertDestinationNotLoadedSource(url, loadedSourceURLs: protectedSources)
                 guard let finalImg = ImageRenderer.renderSampleWithColorbar(sample, settings: snap) else {
                     throw ExportError.imageRenderFailed(sample.displayName)
                 }
@@ -1147,6 +1171,8 @@ final class AppState: ObservableObject {
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard canExportSingleFile(to: url) else { return }
+        let protectedSources = loadedSourceURLs
 
         isBusy = true
         busyProgress = nil
@@ -1154,6 +1180,7 @@ final class AppState: ObservableObject {
         busyLabel = L10n.fmt("正在导出%@（%@）…", titleName, fmt.rawValue)
         Task.detached(priority: .userInitiated) {
             do {
+                try Exporter.assertDestinationNotLoadedSource(url, loadedSourceURLs: protectedSources)
                 guard let finalImg = ImageRenderer.renderSample(sample, settings: snap) else {
                     throw ExportError.imageRenderFailed(sample.displayName)
                 }
@@ -1185,6 +1212,8 @@ final class AppState: ObservableObject {
         panel.nameFieldStringValue = "Colorbar_\(Int(lo))-\(Int(hi))_\(snap.colormap.csvIdentifier).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard canExportSingleFile(to: url) else { return }
+        let protectedSources = loadedSourceURLs
 
         isBusy = true
         busyProgress = nil
@@ -1192,6 +1221,7 @@ final class AppState: ObservableObject {
         busyLabel = L10n.fmt("正在导出高清标尺（%@）…", fmt.rawValue)
         Task.detached(priority: .userInitiated) {
             do {
+                try Exporter.assertDestinationNotLoadedSource(url, loadedSourceURLs: protectedSources)
                 guard let img = ImageRenderer.renderColorbar(lo: lo, hi: hi, settings: snap, width: 320, height: 1100)
                 else {
                     throw ExportError.imageRenderFailed(L10n.tr("独立标尺"))
@@ -1220,6 +1250,8 @@ final class AppState: ObservableObject {
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))_luminescence_raw16.tif"
         panel.allowedContentTypes = [.tiff]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard canExportSingleFile(to: url) else { return }
+        let protectedSources = loadedSourceURLs
 
         isBusy = true
         busyProgress = nil
@@ -1227,6 +1259,7 @@ final class AppState: ObservableObject {
         busyLabel = L10n.tr("正在导出 16 位原始 TIFF…")
         Task.detached(priority: .userInitiated) {
             do {
+                try Exporter.assertDestinationNotLoadedSource(url, loadedSourceURLs: protectedSources)
                 if Exporter.hasConflictingBrightfieldSibling(forLuminescenceURL: url) {
                     throw ExportError.imageRenderFailed(
                         L10n.tr("目标文件夹中已存在同名前缀的明场文件（_brightfield_raw16.tif/.tiff），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。")
@@ -1269,6 +1302,8 @@ final class AppState: ObservableObject {
         panel.nameFieldStringValue = "Figure_Grid_\(targets.count)samples_\(Int(snap.scaleMin))-\(Int(snap.scaleMax)).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
         guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard canExportSingleFile(to: url) else { return }
+        let protectedSources = loadedSourceURLs
 
         isBusy = true
         busyProgress = nil
@@ -1276,6 +1311,7 @@ final class AppState: ObservableObject {
         busyLabel = L10n.fmt("正在渲染 %lld 个样本拼图…", targets.count)
         Task.detached(priority: .userInitiated) {
             do {
+                try Exporter.assertDestinationNotLoadedSource(url, loadedSourceURLs: protectedSources)
                 guard let gridImg = ImageRenderer.renderFigureGrid(samples: targets, settings: snap) else {
                     throw ExportError.imageRenderFailed(L10n.tr("拼图"))
                 }

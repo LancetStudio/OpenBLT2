@@ -11,6 +11,7 @@ enum ExportError: LocalizedError {
     case writeFailed(URL)
     case inconsistentScaleForGrid
     case missingBrightfield
+    case refusesOverwritingLoadedSource(URL)
     case partialBatchFailure(written: Int, directoryName: String, underlyingDescription: String)
 
     var errorDescription: String? {
@@ -21,6 +22,8 @@ enum ExportError: LocalizedError {
         case .writeFailed(let u): return L10n.fmt("写入文件失败：%@", u.lastPathComponent)
         case .inconsistentScaleForGrid: return L10n.tr("导出多样本拼图或共用标尺时，必须开启「全组统一标尺」。")
         case .missingBrightfield: return L10n.tr("样本缺少明场，无法导出明场图或叠图。请补充配对图像，或改用发光图或透明层。")
+        case .refusesOverwritingLoadedSource(let u):
+            return L10n.fmt("不能覆盖当前已打开的原始数据文件「%@」，请另存为其他文件名或目录。", u.lastPathComponent)
         case .partialBatchFailure(let written, let directoryName, let detail):
             return L10n.fmt("%@\n\n失败前已在「%@」中生成并保留 %lld 个文件。", detail, directoryName, written)
         }
@@ -461,6 +464,31 @@ enum Exporter {
         }
     }
 
+    /// Returns true if `destination` resolves to any currently loaded raw sample or companion brightfield source file.
+    static func wouldOverwriteLoadedSource(_ destination: URL, loadedSourceURLs: [URL]) -> Bool {
+        let destStd = destination.standardizedFileURL.resolvingSymlinksInPath()
+        let destID = try? destination.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        for src in loadedSourceURLs {
+            let srcStd = src.standardizedFileURL.resolvingSymlinksInPath()
+            if destStd.path == srcStd.path {
+                return true
+            }
+            if let destID,
+               let srcID = try? src.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+               destID.isEqual(srcID) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Throws `ExportError.refusesOverwritingLoadedSource` if `destination` would overwrite an open source file.
+    static func assertDestinationNotLoadedSource(_ destination: URL, loadedSourceURLs: [URL]) throws {
+        if wouldOverwriteLoadedSource(destination, loadedSourceURLs: loadedSourceURLs) {
+            throw ExportError.refusesOverwritingLoadedSource(destination)
+        }
+    }
+
     /// Returns true if saving a standalone luminescence TIFF to `url` would collide with an existing
     /// companion brightfield TIFF in the same folder under either OpenBLT2 (`*_luminescence_raw16`,
     /// including empty prefix) or instrument (`*-in vivo luminescence...-raw[...]`) pairing rules.
@@ -471,7 +499,11 @@ enum Exporter {
         let lowerStem = stem.lowercased()
         let expectedLowerStem: String
         let expectedCaseStem: String
-        if let r = lowerStem.range(of: "-in vivo luminescence"),
+        if lowerStem.hasSuffix("_luminescence_raw16") {
+            let keepLen = stem.count - "_luminescence_raw16".count
+            expectedLowerStem = String(lowerStem.prefix(keepLen)) + "_brightfield_raw16"
+            expectedCaseStem = String(stem.prefix(keepLen)) + "_brightfield_raw16"
+        } else if let r = lowerStem.range(of: "-in vivo luminescence"),
            let end = lowerStem.range(of: "-raw[", options: .backwards),
            r.upperBound <= end.lowerBound
         {
@@ -483,10 +515,6 @@ enum Exporter {
             let sUp = stem.index(stem.startIndex, offsetBy: upOffset)
             let sEnd = stem.index(stem.startIndex, offsetBy: endOffset)
             expectedCaseStem = String(stem[..<sLo]) + "-In vivo Brightfield" + String(stem[sUp..<sEnd])
-        } else if lowerStem.hasSuffix("_luminescence_raw16") {
-            let keepLen = stem.count - "_luminescence_raw16".count
-            expectedLowerStem = String(lowerStem.prefix(keepLen)) + "_brightfield_raw16"
-            expectedCaseStem = String(stem.prefix(keepLen)) + "_brightfield_raw16"
         } else {
             return false
         }

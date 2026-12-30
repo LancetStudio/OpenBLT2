@@ -797,6 +797,7 @@ enum ImageRenderer {
         NSGraphicsContext.current = nsCtx
 
         let gridTopOffset = margin + (contentH - gridH) / 2
+        let gridLabels = settings.showSampleTitleInGrid ? disambiguatedDisplayLabels(for: samples) : [:]
         defer { NSGraphicsContext.restoreGraphicsState() }
         for (index, sample) in samples.enumerated() {
             guard let tile = renderSample(sample, settings: effectiveSettings) else { return nil }
@@ -821,7 +822,6 @@ enum ImageRenderer {
             ctx.draw(tile, in: tileRect)
 
             if settings.showSampleTitleInGrid {
-                let gridLabels = disambiguatedDisplayLabels(for: samples)
                 let labelText = gridLabels[sample.id] ?? sample.displayName
                 let title = NSAttributedString(string: labelText, attributes: titleAttrs)
                 let sz = title.size()
