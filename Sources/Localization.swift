@@ -29,12 +29,20 @@ enum AppLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
 enum L10n {
     static let preferenceDefaultsKey = "OpenBLT2.AppLanguage.v1"
 
+    private struct BundleCacheKey: Hashable, Sendable {
+        let basePath: String
+        let lproj: String
+    }
+
     private final class State: @unchecked Sendable {
         let lock = NSLock()
         var loaded = false
         var language: AppLanguage = .system
         var revertedToSystemInProcess = false
         var bundleOverride: Bundle? = nil
+        var bundleGeneration: UInt64 = 0
+        var resolvedBundles: [BundleCacheKey: Bundle] = [:]
+        var dateFormatters: [String: DateFormatter] = [:]
     }
 
     private static let state = State()
@@ -81,6 +89,8 @@ enum L10n {
     static func setBundleOverride(_ bundle: Bundle?) {
         state.lock.lock()
         state.bundleOverride = bundle
+        state.bundleGeneration &+= 1
+        state.resolvedBundles.removeAll()
         state.lock.unlock()
     }
 
@@ -145,17 +155,37 @@ enum L10n {
     ) -> Bundle {
         let bundle = baseBundle ?? defaultBaseBundle
         let lproj = resolvedLocalization(in: bundle, for: language, systemLanguages: systemLanguages)
+        let key = BundleCacheKey(basePath: bundle.bundlePath, lproj: lproj)
+
+        state.lock.lock()
+        let generation = state.bundleGeneration
+        if let cached = state.resolvedBundles[key] {
+            state.lock.unlock()
+            return cached
+        }
+        state.lock.unlock()
+
+        let resolved: Bundle
         if let path = bundle.path(forResource: lproj, ofType: "lproj"),
            let lprojBundle = Bundle(path: path) {
-            return lprojBundle
+            resolved = lprojBundle
+        } else {
+            let fallbackPrefix = lproj.split(separator: "-").prefix(2).joined(separator: "-")
+            if !fallbackPrefix.isEmpty,
+               let path = bundle.path(forResource: fallbackPrefix, ofType: "lproj"),
+               let lprojBundle = Bundle(path: path) {
+                resolved = lprojBundle
+            } else {
+                resolved = bundle
+            }
         }
-        let fallbackPrefix = lproj.split(separator: "-").prefix(2).joined(separator: "-")
-        if !fallbackPrefix.isEmpty,
-           let path = bundle.path(forResource: fallbackPrefix, ofType: "lproj"),
-           let lprojBundle = Bundle(path: path) {
-            return lprojBundle
+
+        state.lock.lock()
+        if state.bundleGeneration == generation {
+            state.resolvedBundles[key] = resolved
         }
-        return bundle
+        state.lock.unlock()
+        return resolved
     }
 
     static func tr(
@@ -183,10 +213,22 @@ enum L10n {
     }
 
     static func formatDate(_ date: Date, language: AppLanguage? = nil) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = effectiveLocale(for: language)
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
+        let locale = effectiveLocale(for: language)
+        let localeID = locale.identifier
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        let formatter: DateFormatter
+        if let cached = state.dateFormatters[localeID] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.locale = locale
+            created.timeZone = .autoupdatingCurrent
+            created.dateStyle = .medium
+            created.timeStyle = .short
+            state.dateFormatters[localeID] = created
+            formatter = created
+        }
         return formatter.string(from: date)
     }
 }

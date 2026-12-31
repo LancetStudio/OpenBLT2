@@ -7,8 +7,9 @@ struct StoreWorkspace: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
+        let allowsWork = store.access.allowsWork(at: Date())
         Group {
-            if store.access.allowsWork(at: Date()) {
+            if allowsWork {
                 ContentView(state: state)
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if case .trial(let end) = store.access {
@@ -36,7 +37,7 @@ struct StoreWorkspace: View {
                     .background(.background)
             }
         }
-        .frame(minWidth: store.access.allowsWork(at: Date()) ? state.minimumWindowWidth : 520, minHeight: 600)
+        .frame(minWidth: allowsWork ? state.minimumWindowWidth : 520, minHeight: 600)
         .onAppear { store.start() }
         .onChange(of: store.access, initial: true) { _, newValue in
             state.showingStoreOffer = false
@@ -76,6 +77,9 @@ struct StoreOffer: View {
                 Text(title).font(.title2.bold())
                 if store.access == .checking {
                     ProgressView().controlSize(.small)
+                } else if store.access == .lifetime {
+                    Text(L10n.tr("一次购买，永久使用全部功能，无订阅。"))
+                        .foregroundStyle(.secondary)
                 } else {
                     if store.access == .locked {
                         Text(L10n.tr("确认领取后可使用全部功能 72 小时。试用结束不会自动扣费。"))

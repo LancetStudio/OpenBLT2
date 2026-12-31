@@ -165,10 +165,17 @@ final class AppState: ObservableObject {
     @Published private var redoStack: [UndoEntry] = []
     private let maxUndoDepth = 50
     private var pendingURLs: [URL] = []
+    private var isPresentingFilePanel = false
 
     #if OPENBLT2_APPSTORE
     let store = StorePurchases()
-    @Published var showingStoreOffer: Bool = false
+    @Published var showingStoreOffer: Bool = false {
+        didSet {
+            if !showingStoreOffer && !isModalSheetPresented && !isBusy && !isCropping && !isPresentingFilePanel && !pendingURLs.isEmpty {
+                flushPendingURLs()
+            }
+        }
+    }
     private var launchURLs: [URL] = []
 
     func accessChanged(_ access: StoreAccess) {
@@ -179,9 +186,9 @@ final class AppState: ObservableObject {
         } else {
             batchExportTask?.cancel()
             canCancelBusy = false
+            pendingURLs.removeAll()
             showBatchExportSheet = false
             showingStoreOffer = false
-            pendingURLs.removeAll()
             if access == .revoked || access == .expired { launchURLs.removeAll() }
         }
     }
@@ -195,9 +202,17 @@ final class AppState: ObservableObject {
         #endif
     }
 
+    var isModalSheetPresented: Bool {
+        #if OPENBLT2_APPSTORE
+        showBatchExportSheet || showingStoreOffer
+        #else
+        showBatchExportSheet
+        #endif
+    }
+
     @Published var isBusy: Bool = false {
         didSet {
-            if !isBusy && !isCropping && !pendingURLs.isEmpty {
+            if !isBusy && !isCropping && !isPresentingFilePanel && !isModalSheetPresented && !pendingURLs.isEmpty {
                 flushPendingURLs()
             }
         }
@@ -206,7 +221,13 @@ final class AppState: ObservableObject {
     @Published var busyProgress: Double? = nil
     @Published var canCancelBusy: Bool = false
     @Published var exportImageFormat: ExportImageFormat = .png
-    @Published var showBatchExportSheet: Bool = false
+    @Published var showBatchExportSheet: Bool = false {
+        didSet {
+            if !showBatchExportSheet && !isModalSheetPresented && !isBusy && !isCropping && !isPresentingFilePanel && !pendingURLs.isEmpty {
+                flushPendingURLs()
+            }
+        }
+    }
     @Published var batchOptions: Exporter.BatchExportOptions = Exporter.BatchExportOptions()
 
     @Published var activeRenderedFrame: RenderedFrame? = nil
@@ -274,6 +295,20 @@ final class AppState: ObservableObject {
         set {
             guard !newValue.requiresBrightfield || canDisplayBrightfield else { return }
             settings.displayMode = newValue
+        }
+    }
+
+    /// Guarded grid display mode for batch export so brightfield-dependent modes are rejected
+    /// whenever the current selection lacks brightfield (matching `displayMode`).
+    var batchGridDisplayMode: DisplayMode {
+        get {
+            batchOptions.gridDisplayMode.requiresBrightfield && !selectionHasBrightfield
+                ? .luminescence
+                : batchOptions.gridDisplayMode
+        }
+        set {
+            guard !newValue.requiresBrightfield || selectionHasBrightfield else { return }
+            batchOptions.gridDisplayMode = newValue
         }
     }
 
@@ -685,11 +720,22 @@ final class AppState: ObservableObject {
 
     private func flushPendingURLs() {
         Task { @MainActor in
-            guard !isBusy, !isCropping, !pendingURLs.isEmpty else { return }
+            guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented, !pendingURLs.isEmpty else { return }
             let next = pendingURLs
             pendingURLs.removeAll()
             openURLs(next)
         }
+    }
+
+    private func runModalFilePanel(_ panel: NSSavePanel) -> NSApplication.ModalResponse {
+        isPresentingFilePanel = true
+        defer {
+            isPresentingFilePanel = false
+            if !isBusy && !isCropping && !isModalSheetPresented && !pendingURLs.isEmpty {
+                flushPendingURLs()
+            }
+        }
+        return panel.runModal()
     }
 
     func openURLs(_ urls: [URL]) {
@@ -700,9 +746,9 @@ final class AppState: ObservableObject {
             return
         }
         #endif
-        if isBusy || isCropping {
+        if isBusy || isCropping || isPresentingFilePanel || isModalSheetPresented {
             pendingURLs.append(contentsOf: urls)
-            if isCropping && !isBusy {
+            if isCropping && !isBusy && !isPresentingFilePanel && !isModalSheetPresented {
                 statusBanner = L10n.tr("完成或取消裁切后将自动导入新文件")
             }
             return
@@ -808,7 +854,7 @@ final class AppState: ObservableObject {
     }
 
     func presentOpenPanel(foldersOnly: Bool = false) {
-        guard canWork, !isBusy, !isCropping else { return }
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented else { return }
         let panel = NSOpenPanel()
         panel.title = foldersOnly
             ? L10n.tr("选择实验文件夹")
@@ -817,7 +863,7 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         if !foldersOnly { panel.allowedContentTypes = [UTType(filenameExtension: "blt2") ?? .data, .tiff] }
-        if panel.runModal() == .OK {
+        if runModalFilePanel(panel) == .OK, canWork, !isBusy, !isCropping, !isModalSheetPresented {
             openURLs(panel.urls)
         }
     }
@@ -924,7 +970,7 @@ final class AppState: ObservableObject {
     }
 
     func beginCrop() {
-        guard canWork, activeSample != nil, !isCropping else { return }
+        guard canWork, !isBusy, !isModalSheetPresented, !isPresentingFilePanel, activeSample != nil, !isCropping else { return }
         hover.update(nil)
         tabBeforeCrop = inspectorTab
         cropDraft = settings.crop
@@ -935,14 +981,14 @@ final class AppState: ObservableObject {
     }
 
     func openROIMeasurement() {
-        guard canWork, activeSample != nil, !isCropping else { return }
+        guard canWork, !isBusy, !isModalSheetPresented, !isPresentingFilePanel, activeSample != nil, !isCropping else { return }
         viewMode = .single
         inspectorVisible = true
         inspectorTab = .roi
     }
 
     func setCrop(_ crop: ImageCrop) {
-        guard canWork else { return }
+        guard canWork, !isBusy, !isModalSheetPresented, !isPresentingFilePanel else { return }
         if isCropping {
             cropDraft = crop
         } else {
@@ -964,7 +1010,7 @@ final class AppState: ObservableObject {
         if let previousTab, previousTab != inspectorTab {
             inspectorTab = previousTab
         }
-        if !pendingURLs.isEmpty && !isBusy {
+        if !pendingURLs.isEmpty && !isBusy && !isPresentingFilePanel && !isModalSheetPresented {
             flushPendingURLs()
         }
     }
@@ -1093,7 +1139,7 @@ final class AppState: ObservableObject {
     }
 
     func exportCompositeWithScale(format: ExportImageFormat? = nil) {
-        guard canWork, !isBusy, !isCropping else { return }
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented else { return }
         guard let sample = activeSample else { return }
         var snap = settings
         snap.displayMode = sample.brightfield != nil ? .overlay : .luminescence
@@ -1107,7 +1153,7 @@ final class AppState: ObservableObject {
         let suffix = sample.brightfield != nil ? "_overlay_with_scale" : "_luminescence_with_scale"
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
-        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard runModalFilePanel(panel) == .OK, canWork, !isBusy, !isCropping, let url = panel.url else { return }
         guard canExportSingleFile(to: url) else { return }
         let protectedSources = loadedSourceURLs
 
@@ -1138,7 +1184,7 @@ final class AppState: ObservableObject {
     }
 
     func exportSampleLayer(_ mode: DisplayMode, format: ExportImageFormat? = nil) {
-        guard canWork, !isBusy, !isCropping else { return }
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented else { return }
         guard let sample = activeSample else { return }
         guard !mode.requiresBrightfield || sample.brightfield != nil else {
             presentAlert(title: L10n.tr("无法导出"), message: ExportError.missingBrightfield.localizedDescription)
@@ -1170,7 +1216,7 @@ final class AppState: ObservableObject {
         panel.title = L10n.fmt("导出%@（300 DPI %@）", titleName, fmt.rawValue)
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))\(suffix).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
-        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard runModalFilePanel(panel) == .OK, canWork, !isBusy, !isCropping, let url = panel.url else { return }
         guard canExportSingleFile(to: url) else { return }
         let protectedSources = loadedSourceURLs
 
@@ -1201,7 +1247,7 @@ final class AppState: ObservableObject {
     }
 
     func exportStandaloneColorbar(format: ExportImageFormat? = nil) {
-        guard canWork, !isBusy, !isCropping else { return }
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented else { return }
         guard let sample = activeSample ?? selectedSamples.first else { return }
         var snap = displaySettings
         snap.sanitize()
@@ -1211,7 +1257,7 @@ final class AppState: ObservableObject {
         panel.title = L10n.fmt("导出独立高清标尺（300 DPI %@）", fmt.rawValue)
         panel.nameFieldStringValue = "Colorbar_\(Int(lo))-\(Int(hi))_\(snap.colormap.csvIdentifier).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
-        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard runModalFilePanel(panel) == .OK, canWork, !isBusy, !isCropping, let url = panel.url else { return }
         guard canExportSingleFile(to: url) else { return }
         let protectedSources = loadedSourceURLs
 
@@ -1243,13 +1289,13 @@ final class AppState: ObservableObject {
     }
 
     func exportCurrentRaw16TIFF() {
-        guard canWork, !isBusy, !isCropping else { return }
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented else { return }
         guard let sample = activeSample else { return }
         let panel = NSSavePanel()
         panel.title = L10n.tr("导出无损 16 位原始发光 TIFF")
         panel.nameFieldStringValue = "\(Exporter.sanitizeFilenameComponent(sample.displayName))_luminescence_raw16.tif"
         panel.allowedContentTypes = [.tiff]
-        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard runModalFilePanel(panel) == .OK, canWork, !isBusy, !isCropping, let url = panel.url else { return }
         guard canExportSingleFile(to: url) else { return }
         let protectedSources = loadedSourceURLs
 
@@ -1262,7 +1308,7 @@ final class AppState: ObservableObject {
                 try Exporter.assertDestinationNotLoadedSource(url, loadedSourceURLs: protectedSources)
                 if Exporter.hasConflictingBrightfieldSibling(forLuminescenceURL: url) {
                     throw ExportError.imageRenderFailed(
-                        L10n.tr("目标文件夹中已存在同名前缀的明场文件（_brightfield_raw16.tif/.tiff），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。")
+                        L10n.tr("目标文件夹中已存在可自动配对的明场 TIFF（如 _brightfield_raw16 或仪器命名的明场文件），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。")
                     )
                 }
                 try Exporter.writeRaw16TIFF(
@@ -1283,7 +1329,7 @@ final class AppState: ObservableObject {
     }
 
     func exportFigureGridNow(format: ExportImageFormat? = nil) {
-        guard canWork, !isBusy, !isCropping else { return }
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented else { return }
         let targets = selectedSamples
         guard !targets.isEmpty else {
             presentAlert(title: L10n.tr("无法导出拼图"), message: ExportError.noSamplesSelected.localizedDescription)
@@ -1301,7 +1347,7 @@ final class AppState: ObservableObject {
         panel.title = L10n.fmt("导出多样本统一标尺拼图（300 DPI %@）", fmt.rawValue)
         panel.nameFieldStringValue = "Figure_Grid_\(targets.count)samples_\(Int(snap.scaleMin))-\(Int(snap.scaleMax)).\(fmt.fileExtension)"
         panel.allowedContentTypes = [fmt.contentType]
-        guard panel.runModal() == .OK, canWork, let url = panel.url else { return }
+        guard runModalFilePanel(panel) == .OK, canWork, !isBusy, !isCropping, let url = panel.url else { return }
         guard canExportSingleFile(to: url) else { return }
         let protectedSources = loadedSourceURLs
 
@@ -1334,7 +1380,7 @@ final class AppState: ObservableObject {
     private var lastBatchOptions: [Bool: Exporter.BatchExportOptions] = [:]
 
     func showBatchOptions() {
-        guard canWork, !isBusy, !isCropping else { return }
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !isModalSheetPresented else { return }
         configureBatch(unified: effectiveUseUnifiedScale)
         showBatchExportSheet = true
     }
@@ -1397,7 +1443,11 @@ final class AppState: ObservableObject {
     }
 
     func runBatchExport() {
-        guard canWork, !isBusy, !isCropping else { return }
+        #if OPENBLT2_APPSTORE
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel, !showingStoreOffer else { return }
+        #else
+        guard canWork, !isBusy, !isCropping, !isPresentingFilePanel else { return }
+        #endif
         let targets = selectedSamples
         guard !targets.isEmpty else {
             presentAlert(title: L10n.tr("无法批量导出"), message: ExportError.noSamplesSelected.localizedDescription)
@@ -1409,7 +1459,7 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = L10n.tr("导出到此文件夹")
-        guard panel.runModal() == .OK, canWork, let dir = panel.url else { return }
+        guard runModalFilePanel(panel) == .OK, canWork, !isBusy, !isCropping, let dir = panel.url else { return }
 
         var snap = settings
         snap.sanitize()
@@ -1418,11 +1468,11 @@ final class AppState: ObservableObject {
         let rois = shareROIAcrossSamples ? [:] : roisBySample
         let sROI = shareROIAcrossSamples ? sharedROI : nil
 
-        showBatchExportSheet = false
         isBusy = true
         busyProgress = 0
         canCancelBusy = true
         busyLabel = L10n.fmt("正在批量导出 %lld 个样本…", targets.count)
+        showBatchExportSheet = false
 
         batchExportTask = Task.detached(priority: .userInitiated) {
             do {

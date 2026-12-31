@@ -1741,7 +1741,13 @@ struct BatchExportSheet: View {
                 Toggle(L10n.fmt("统一标尺多样本拼图 (00_Figure_Grid.%@)", ext), isOn: $state.batchOptions.exportGrid)
                     .disabled(!state.batchOptions.forceUnifiedScale)
                 if state.batchOptions.exportGrid && state.batchOptions.forceUnifiedScale {
-                    Picker(L10n.tr("拼图模式"), selection: $state.batchOptions.gridDisplayMode) {
+                    Picker(
+                        L10n.tr("拼图模式"),
+                        selection: Binding(
+                            get: { state.batchGridDisplayMode },
+                            set: { state.batchGridDisplayMode = $0 }
+                        )
+                    ) {
                         Text(DisplayMode.overlay.localizedTitle).tag(DisplayMode.overlay)
                             .disabled(!state.selectionHasBrightfield)
                         Text(DisplayMode.luminescence.localizedTitle).tag(DisplayMode.luminescence)
@@ -1807,12 +1813,12 @@ private struct ROIGeometryControls: View {
                 .controlSize(.small)
             }
             HStack(spacing: 8) {
-                roiField("X", value: x) { state.updateActiveROICoordinate(.x, to: $0) }
-                roiField("Y", value: y) { state.updateActiveROICoordinate(.y, to: $0) }
+                roiField("X", accessibilityLabel: "ROI X", value: x) { state.updateActiveROICoordinate(.x, to: $0) }
+                roiField("Y", accessibilityLabel: "ROI Y", value: y) { state.updateActiveROICoordinate(.y, to: $0) }
             }
             HStack(spacing: 8) {
-                roiField(L10n.tr("宽"), value: w) { state.updateActiveROICoordinate(.width, to: $0) }
-                roiField(L10n.tr("高"), value: h) { state.updateActiveROICoordinate(.height, to: $0) }
+                roiField(L10n.tr("宽"), accessibilityLabel: L10n.tr("ROI 宽度"), value: w) { state.updateActiveROICoordinate(.width, to: $0) }
+                roiField(L10n.tr("高"), accessibilityLabel: L10n.tr("ROI 高度"), value: h) { state.updateActiveROICoordinate(.height, to: $0) }
             }
         }
     }
@@ -1828,14 +1834,17 @@ private struct ROIGeometryControls: View {
         .help(L10n.fmt("%@（按住 Shift 每次 10 像素）", label))
     }
 
-    private func roiField(_ title: String, value: Int, commit: @escaping (Int) -> Void) -> some View {
+    private func roiField(_ title: String, accessibilityLabel: String, value: Int, commit: @escaping (Int) -> Void) -> some View {
         HStack(spacing: 4) {
-            Text(title).foregroundStyle(.secondary).frame(minWidth: 16, alignment: .leading)
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 16, alignment: .leading)
+                .accessibilityHidden(true)
             TextField(title, value: Binding(get: { value }, set: { commit($0) }), format: .number)
                 .textFieldStyle(.roundedBorder)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
-                .accessibilityLabel("ROI \(title)")
+                .accessibilityLabel(accessibilityLabel)
         }
     }
 }

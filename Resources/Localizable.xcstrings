@@ -635,6 +635,40 @@
         }
       }
     },
+    "ROI 宽度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROI Width"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROI 宽度"
+          }
+        }
+      }
+    },
+    "ROI 高度": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROI Height"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ROI 高度"
+          }
+        }
+      }
+    },
     "TIFF IFD 目录结构越界或不完整。": {
       "extractionState": "manual",
       "localizations": {
@@ -1202,7 +1236,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": " Could not read the companion folder; unchanged samples kept their previously loaded brightfield."
+            "value": ". Could not read the companion folder; unchanged samples kept their previously loaded brightfield."
           }
         },
         "zh-Hans": {
@@ -1219,7 +1253,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": " Some samples have no brightfield; select the companion TIFF together or open the folder."
+            "value": ". Some samples have no brightfield; select the companion TIFF together or open the folder."
           }
         },
         "zh-Hans": {
@@ -6522,19 +6556,19 @@
         }
       }
     },
-    "目标文件夹中已存在同名前缀的明场文件（_brightfield_raw16.tif/.tiff），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。": {
+    "目标文件夹中已存在可自动配对的明场 TIFF（如 _brightfield_raw16 或仪器命名的明场文件），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A companion brightfield file (_brightfield_raw16.tif/.tiff) with the same prefix already exists in the target folder and could mispair on next open. Please choose another filename or folder."
+            "value": "A matching companion brightfield TIFF (such as _brightfield_raw16 or an instrument-named brightfield file) already exists in the target folder and could mispair on next open. Please choose another filename or folder."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "目标文件夹中已存在同名前缀的明场文件（_brightfield_raw16.tif/.tiff），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。"
+            "value": "目标文件夹中已存在可自动配对的明场 TIFF（如 _brightfield_raw16 或仪器命名的明场文件），直接写入可能在下一次打开时误配对。请更换文件名或导出目录。"
           }
         }
       }

@@ -331,8 +331,8 @@ enum BLT2Parser {
         let (lumPixels, w, h) = try loadStrict16BitGrayscaleTIFF(from: rawURL)
         let (lumMin, lumMax) = minMax(of: lumPixels)
 
-        var natMin: UInt16 = lumMin
-        var natMax: UInt16 = max(lumMax, min(lumMin, 65534) + 1)
+        var natMin: UInt16 = min(lumMin, 65534)
+        var natMax: UInt16 = max(lumMax, natMin + 1)
         let fname = rawURL.lastPathComponent
         if let regex = try? NSRegularExpression(pattern: #"-raw\[(\d+),(\d+)\]"#, options: .caseInsensitive),
             let match = regex.firstMatch(in: fname, range: NSRange(fname.startIndex..., in: fname)),

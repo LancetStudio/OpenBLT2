@@ -362,12 +362,21 @@ struct CropCard: View {
             state.isEditingCropField = (newSide != nil)
             if let oldSide {
                 editingText.removeValue(forKey: oldSide)
+                clampHint = nil
             }
             if newSide != nil {
                 fieldStartCrop = state.cropDraft ?? state.settings.crop
             } else {
                 fieldStartCrop = nil
+                clampHint = nil
             }
+        }
+        .onChange(of: state.activeSampleID) { _, _ in
+            focused = nil
+            state.isEditingCropField = false
+            editingText.removeAll()
+            fieldStartCrop = nil
+            clampHint = nil
         }
         .onChange(of: state.cropDraft) { _, newDraft in
             guard newDraft != nil else { return }
@@ -392,7 +401,10 @@ struct CropCard: View {
                 clampHint = nil
             }
         }
-        .onDisappear { state.isEditingCropField = false }
+        .onDisappear {
+            state.isEditingCropField = false
+            clampHint = nil
+        }
         .onExitCommand {
             guard let side = focused else { return }
             editingText.removeValue(forKey: side)
@@ -424,24 +436,32 @@ struct CropCard: View {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
                         // Hold empty string while typing so clearing a field does not jump the crop box to 0.
-                        editingText[side] = ""
+                        if focused == side {
+                            editingText[side] = ""
+                        } else {
+                            editingText.removeValue(forKey: side)
+                        }
                         clampHint = nil
                         return
                     }
                     guard let pixels = Int(trimmed) else {
-                        clampHint = L10n.tr("请输入整数像素值。")
+                        clampHint = (focused == side) ? L10n.tr("请输入整数像素值。") : nil
                         return
                     }
                     let limit = selection.limit(for: side)
                     let clamped = min(max(pixels, 0), limit)
                     if pixels < 0 {
-                        clampHint = L10n.tr("裁切像素不能小于 0，已限制为 0 px。")
+                        clampHint = (focused == side) ? L10n.tr("裁切像素不能小于 0，已限制为 0 px。") : nil
                     } else if pixels > limit {
-                        clampHint = L10n.fmt("至少保留 %lld px 选区，已限制为 %lld px。", ImageCrop.minimumPixels, limit)
+                        clampHint = (focused == side) ? L10n.fmt("至少保留 %lld px 选区，已限制为 %lld px。", ImageCrop.minimumPixels, limit) : nil
                     } else {
                         clampHint = nil
                     }
-                    editingText[side] = String(clamped)
+                    if focused == side {
+                        editingText[side] = String(clamped)
+                    } else {
+                        editingText.removeValue(forKey: side)
+                    }
                     // AppKit also writes the existing text back when a field loses focus.
                     guard clamped != value else { return }
                     state.beginCrop()
@@ -455,6 +475,7 @@ struct CropCard: View {
                 .accessibilityLabel(side.accessibilityLabel)
                 .onSubmit {
                     editingText.removeValue(forKey: side)
+                    clampHint = nil
                     focused = nil
                 }
             Text("px").foregroundStyle(.secondary)

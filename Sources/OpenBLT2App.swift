@@ -161,13 +161,15 @@ private struct WorkspaceCommands: Commands {
     private var hasAccess: Bool { true }
     #endif
 
-    private var canAct: Bool { hasAccess && !state.isBusy && !state.isCropping }
+    private var hasModalSheet: Bool {
+        state.isModalSheetPresented
+    }
+
+    private var canAct: Bool {
+        hasAccess && !state.isBusy && !state.isCropping && !hasModalSheet
+    }
     private var languageSwitchDisabled: Bool {
-        #if OPENBLT2_APPSTORE
-        return state.isBusy || state.isCropping || state.showBatchExportSheet || state.showingStoreOffer
-        #else
-        return state.isBusy || state.isCropping || state.showBatchExportSheet
-        #endif
+        state.isBusy || state.isCropping || hasModalSheet
     }
 
     var body: some Commands {
@@ -177,7 +179,7 @@ private struct WorkspaceCommands: Commands {
             Button(L10n.tr("管理购买 / 恢复购买…")) {
                 state.showingStoreOffer = true
             }
-            .disabled(!hasAccess || state.isBusy)
+            .disabled(!canAct)
             #endif
             Button(L10n.tr("隐私政策…")) {
                 if let url = URL(string: "https://github.com/LancetStudio/OpenBLT2#privacy") {
@@ -344,13 +346,13 @@ private struct WorkspaceCommands: Commands {
                 state.sidebarVisible.toggle()
             }
             .keyboardShortcut("s", modifiers: [.control, .command])
-            .disabled(!hasAccess || state.samples.isEmpty || state.isCropping)
+            .disabled(!canAct || state.samples.isEmpty)
 
             Button(state.inspectorVisible ? L10n.tr("隐藏检查器") : L10n.tr("显示检查器")) {
                 state.inspectorVisible.toggle()
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
-            .disabled(!hasAccess || state.samples.isEmpty || state.isCropping)
+            .disabled(!canAct || state.samples.isEmpty)
 
             Divider()
 
@@ -437,12 +439,12 @@ private struct WorkspaceCommands: Commands {
             Button(L10n.tr("居中裁黑边")) {
                 state.setCrop(.centered)
             }
-            .disabled(!hasAccess || state.isBusy || state.activeSample == nil)
+            .disabled(!hasAccess || state.isBusy || hasModalSheet || state.activeSample == nil)
 
             Button(L10n.tr("重置裁切")) {
                 state.setCrop(.full)
             }
-            .disabled(!hasAccess || state.isBusy || state.activeSample == nil)
+            .disabled(!hasAccess || state.isBusy || hasModalSheet || state.activeSample == nil)
 
             Divider()
 

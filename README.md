@@ -8,7 +8,7 @@ Overlay luminescence signals onto brightfield anatomy, switch between linear and
 
 ## Download and Installation
 
-[Download OpenBLT2 1.0.5 (Universal DMG)](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.5/OpenBLT2-1.0.5-macOS-universal-unsigned.dmg) · [SHA-256 Checksums](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.5/SHA256SUMS.txt)
+[Download OpenBLT2 1.0.6 (Universal DMG)](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.6/OpenBLT2-1.0.6-macOS-universal-unsigned.dmg) · [SHA-256 Checksums](https://github.com/LancetStudio/OpenBLT2/releases/download/v1.0.6/SHA256SUMS.txt)
 
 - **GitHub Community Build**: Free with all features unlocked, no trial, no StoreKit dependency, and no in-app purchases. Open the DMG and drag OpenBLT2 to **Applications**. Because this community build is ad-hoc signed without a Developer ID certificate or notarization, macOS may prompt on first launch; verify the download source and SHA-256 checksum and see [Apple’s Gatekeeper guide](https://support.apple.com/en-us/102445).
 - **Mac App Store Build**: Distributed and verified through Apple’s StoreKit (connecting to Apple is required only for initial trial activation, purchase, and Restore Purchases). Starting the 3-day free trial unlocks all features for 72 hours with **no automatic billing** when it ends. Lifetime Unlock is a one-time purchase (¥38 in Mainland China; local pricing shown in other storefronts), with no subscription and full Restore Purchases support.

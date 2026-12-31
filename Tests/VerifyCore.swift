@@ -1071,6 +1071,20 @@ struct VerifyCore {
                     "BLT-10: missed direct overwrite of loaded companion brightfield source")
         try require(!Exporter.wouldOverwriteLoadedSource(dir.appendingPathComponent("safe_export.tif"), loadedSourceURLs: [nestedLum, nestedBF]),
                     "BLT-10: false positive overwrite block for new export file")
-        print("12) Dual-model audit regressions (BLT-01..BLT-10) passed")
+
+        // P3-3: All-65535 saturated (and all-0) 16-bit TIFFs preserve strict lumNativeMin < lumNativeMax.
+        let satLumURL = dir.appendingPathComponent("Sat65535_luminescence_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: [65535, 65535, 65535, 65535], width: 2, height: 2, to: satLumURL)
+        let satLum = try BLT2Parser.parseTIFFPair(rawURL: satLumURL)
+        try require(satLum.lumActualMin == 65535 && satLum.lumActualMax == 65535,
+                    "P3-3: saturated TIFF actual min/max altered: \(satLum.lumActualMin)-\(satLum.lumActualMax)")
+        try require(satLum.lumNativeMin == 65534 && satLum.lumNativeMax == 65535 && satLum.lumNativeMin < satLum.lumNativeMax,
+                    "P3-3: saturated TIFF broke lumNativeMin < lumNativeMax: \(satLum.lumNativeMin)-\(satLum.lumNativeMax)")
+        let zeroLumURL = dir.appendingPathComponent("Zero_luminescence_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: [0, 0, 0, 0], width: 2, height: 2, to: zeroLumURL)
+        let zeroLum = try BLT2Parser.parseTIFFPair(rawURL: zeroLumURL)
+        try require(zeroLum.lumNativeMin == 0 && zeroLum.lumNativeMax == 1 && zeroLum.lumNativeMin < zeroLum.lumNativeMax,
+                    "P3-3: all-zero TIFF broke lumNativeMin < lumNativeMax: \(zeroLum.lumNativeMin)-\(zeroLum.lumNativeMax)")
+        print("12) Dual-model audit regressions (BLT-01..BLT-10 + P3-3 saturated TIFF range) passed")
     }
 }

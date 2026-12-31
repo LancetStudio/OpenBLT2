@@ -343,11 +343,41 @@ struct VerifyWorkspace {
             precondition(state.activeROI?.pixelRect == CGRect(x: 0, y: 0, width: 1, height: 1), "BLT-02: 1x1 numeric edit failed")
         }
 
-        // Verify bilingual language switching API & dynamic undoActionName localization.
+        // Verify bilingual language switching API, cached bundle override invalidation, and cached DateFormatter.
         precondition(L10n.resolvedLocalization(for: .english) == "en")
         precondition(L10n.resolvedLocalization(for: .zhHans) == "zh-Hans")
         precondition(L10n.resolvedLocalization(for: .system, systemLanguages: ["en-US"]) == "en")
         precondition(L10n.resolvedLocalization(for: .system, systemLanguages: ["zh-Hans-CN"]) == "zh-Hans")
+        do {
+            let l10nBundleA = dir.appendingPathComponent("L10nCacheA.bundle", isDirectory: true)
+            let l10nBundleB = dir.appendingPathComponent("L10nCacheB.bundle", isDirectory: true)
+            for (bundleRoot, enLabel, zhLabel) in [
+                (l10nBundleA, "ROI Width A", "ROI 宽度 A"),
+                (l10nBundleB, "ROI Width B", "ROI 宽度 B"),
+            ] {
+                let enDir = bundleRoot.appendingPathComponent("en.lproj", isDirectory: true)
+                let zhDir = bundleRoot.appendingPathComponent("zh-Hans.lproj", isDirectory: true)
+                try files.createDirectory(at: enDir, withIntermediateDirectories: true)
+                try files.createDirectory(at: zhDir, withIntermediateDirectories: true)
+                try "\"ROI 宽度\" = \"\(enLabel)\";\n".write(
+                    to: enDir.appendingPathComponent("Localizable.strings"), atomically: true, encoding: .utf8)
+                try "\"ROI 宽度\" = \"\(zhLabel)\";\n".write(
+                    to: zhDir.appendingPathComponent("Localizable.strings"), atomically: true, encoding: .utf8)
+            }
+            defer { L10n.setBundleOverride(nil) }
+            L10n.setBundleOverride(Bundle(url: l10nBundleA))
+            precondition(L10n.tr("ROI 宽度", language: .english) == "ROI Width A")
+            precondition(L10n.tr("ROI 宽度", language: .zhHans) == "ROI 宽度 A")
+            precondition(L10n.activeBundle(for: .english) === L10n.activeBundle(for: .english))
+            L10n.setBundleOverride(Bundle(url: l10nBundleB))
+            precondition(L10n.tr("ROI 宽度", language: .english) == "ROI Width B",
+                         "L10n bundle cache did not invalidate on setBundleOverride")
+            precondition(L10n.tr("ROI 宽度", language: .zhHans) == "ROI 宽度 B")
+        }
+        let sampleDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let enDate = L10n.formatDate(sampleDate, language: .english)
+        let zhDate = L10n.formatDate(sampleDate, language: .zhHans)
+        precondition(!enDate.isEmpty && !zhDate.isEmpty && enDate == L10n.formatDate(sampleDate, language: .english))
 
         // BLT-11: Repeated oversized width edits on shared ROI do not creep past image dimensions,
         // and single-file export guard rejects overwriting currently loaded source files.
@@ -368,8 +398,91 @@ struct VerifyWorkspace {
                      "BLT-11: single-file export falsely rejected distinct destination")
         state.setShareROIAcrossSamples(false)
 
+        // P1-1 & P2-1: Modal sheet guards (beginCrop/setCrop/openROIMeasurement blocked during BatchExportSheet)
+        // and batchGridDisplayMode rejects brightfield-requiring modes when !selectionHasBrightfield.
+        precondition(!state.selectionHasBrightfield)
+        state.showBatchOptions()
+        precondition(state.showBatchExportSheet && state.isModalSheetPresented)
+        state.beginCrop()
+        precondition(!state.isCropping, "P1-1: beginCrop() entered crop mode while BatchExportSheet was presented")
+        let cropBeforeModal = state.settings.crop
+        state.setCrop(.centered)
+        precondition(state.settings.crop == cropBeforeModal, "P1-1: setCrop() mutated crop while BatchExportSheet was presented")
+        state.inspectorTab = .scale
+        state.openROIMeasurement()
+        precondition(state.inspectorTab == .scale, "P1-1: openROIMeasurement() ran while BatchExportSheet was presented")
+
+        state.configureBatch(unified: true)
+        precondition(state.batchOptions.exportGrid)
+        state.batchGridDisplayMode = .cutout
+        precondition(state.batchOptions.gridDisplayMode == .cutout && state.batchGridDisplayMode == .cutout)
+        state.batchGridDisplayMode = .overlay
+        precondition(state.batchOptions.gridDisplayMode == .cutout && !state.batchOptions.requiresBrightfield,
+                     "P2-1: batchGridDisplayMode accepted .overlay without brightfield")
+        state.batchGridDisplayMode = .brightfield
+        precondition(state.batchOptions.gridDisplayMode == .cutout && !state.batchOptions.requiresBrightfield,
+                     "P2-1: batchGridDisplayMode accepted .brightfield without brightfield")
+        state.batchGridDisplayMode = .luminescence
+        precondition(state.batchOptions.gridDisplayMode == .luminescence)
+        state.batchOptions.gridDisplayMode = .overlay
+        precondition(state.batchGridDisplayMode == .luminescence,
+                     "P2-1: batchGridDisplayMode getter did not fall back when brightfield is missing")
+        state.batchGridDisplayMode = .luminescence
+        state.showBatchExportSheet = false
+        state.isBusy = true
+        state.beginCrop()
+        precondition(!state.isCropping, "P1-1: beginCrop() entered crop mode while busy")
+        state.isBusy = false
+
+        // P3-3: All-65535 saturated TIFF keeps autoRange intact when importing subsequent samples.
+        state.clearAllSamples()
+        let sat2x2 = dir.appendingPathComponent("Sat2x2_luminescence_raw16.tif")
+        try Exporter.writeRaw16TIFF(pixels: [65535, 65535, 65535, 65535], width: 2, height: 2, to: sat2x2)
+        try await load([sat2x2])
+        precondition(state.settings.scaleMin == 65534 && state.settings.scaleMax == 65535,
+                     "P3-3: saturated TIFF scale mismatch (\(state.settings.scaleMin)-\(state.settings.scaleMax))")
+        try await load([tiny2x2])
+        precondition(state.settings.scaleMin == 100 && state.settings.scaleMax == 65535,
+                     "P3-3: saturated TIFF broke autoRange on subsequent import (\(state.settings.scaleMin)-\(state.settings.scaleMax))")
+
+        // Codex #7 (P2): openURLs queues while BatchExportSheet is open and only flushes once dismissed.
+        state.clearAllSamples()
+        let batchA = dir.appendingPathComponent("BatchA_luminescence_raw16.tif")
+        let batchB = dir.appendingPathComponent("BatchB_luminescence_raw16.tif")
+        try write(batchA, 1000, size: 64)
+        try write(batchB, 2000, size: 64)
+        try await load([batchA])
+        let initialSelection = state.selectedSampleIDs
+        precondition(state.samples.count == 1 && initialSelection.count == 1)
+
+        state.showBatchOptions()
+        precondition(state.showBatchExportSheet && state.isModalSheetPresented)
+        state.openURLs([batchB])
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(!state.isBusy, "Codex #7: openURLs imported immediately while BatchExportSheet was presented")
+        precondition(state.samples.count == 1 && state.selectedSampleIDs == initialSelection,
+                     "Codex #7: BatchExportSheet sample set was mutated while modal sheet was open")
+
+        // Even if another busy flag settles while the sheet stays open, pending URLs must stay queued.
+        state.isBusy = true
+        state.isBusy = false
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(!state.isBusy && state.samples.count == 1 && state.selectedSampleIDs == initialSelection,
+                     "Codex #7: flushPendingURLs flushed while BatchExportSheet was still presented")
+
+        // Dismissing BatchExportSheet flushes the queued URLs automatically.
+        state.showBatchExportSheet = false
+        for _ in 0..<500 {
+            if !state.isBusy && state.samples.count == 2 && state.activeCGImage != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(!state.isBusy && state.samples.count == 2,
+                     "Codex #7: queued openURLs did not flush after BatchExportSheet dismissed")
+        precondition(state.selectedSampleIDs.count == 2,
+                     "Codex #7: flushed sample was not selected after BatchExportSheet dismissed")
+
         state.clearAllSamples()
         precondition(state.settings.crop == .full && !state.canUndo && !state.canRedo)
-        print("PASS: reload, pairing, ROI invalidation, undo pruning, grid crop, keyboard/single-axis ROI, errors, batch options, copy scopes, shared ROI, scale isolation and bilingual API")
+        print("PASS: reload, pairing, ROI invalidation, undo pruning, grid crop, keyboard/single-axis ROI, errors, batch options, copy scopes, shared ROI, scale isolation, modal guards, deferred sheet URLs, saturated autoRange and bilingual API")
     }
 }
