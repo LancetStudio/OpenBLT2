@@ -176,7 +176,7 @@ struct CropCanvas: View {
                 let image = CGRect(x: (proxy.size.width - w * scale) / 2, y: (proxy.size.height - h * scale) / 2,
                                    width: w * scale, height: h * scale)
                 ZStack {
-                    Color(white: scheme == .dark ? 0.10 : 0.92)
+                    Color(white: scheme == .dark ? 0.10 : 0.94)
                     if let frame = state.activeRenderedFrame,
                        frame.sampleID == sample.id,
                        frame.crop == .full,
@@ -416,6 +416,22 @@ struct CropCard: View {
         }
     }
 
+    @MainActor
+    @discardableResult
+    static func applyEdgeChange(
+        side: CropSelection.Side,
+        pixels: Int,
+        selection: CropSelection,
+        to state: AppState
+    ) -> Bool {
+        let clamped = min(max(pixels, 0), selection.limit(for: side))
+        guard clamped != selection[side] else { return false }
+        state.beginCrop()
+        guard state.isCropping else { return false }
+        state.cropDraft = selection.changing(side, to: clamped)
+        return true
+    }
+
     private func preset(_ crop: ImageCrop) {
         focused = nil
         editingText.removeAll()
@@ -457,15 +473,25 @@ struct CropCard: View {
                     } else {
                         clampHint = nil
                     }
+                    // AppKit also writes the existing text back when a field loses focus.
+                    guard clamped != value else {
+                        if focused == side {
+                            editingText[side] = String(clamped)
+                        } else {
+                            editingText.removeValue(forKey: side)
+                        }
+                        return
+                    }
+                    guard Self.applyEdgeChange(side: side, pixels: clamped, selection: selection, to: state) else {
+                        editingText.removeValue(forKey: side)
+                        clampHint = nil
+                        return
+                    }
                     if focused == side {
                         editingText[side] = String(clamped)
                     } else {
                         editingText.removeValue(forKey: side)
                     }
-                    // AppKit also writes the existing text back when a field loses focus.
-                    guard clamped != value else { return }
-                    state.beginCrop()
-                    state.cropDraft = selection.changing(side, to: clamped)
                 }))
                 .focused($focused, equals: side)
                 .multilineTextAlignment(.trailing)

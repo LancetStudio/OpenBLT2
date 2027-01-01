@@ -481,8 +481,109 @@ struct VerifyWorkspace {
         precondition(state.selectedSampleIDs.count == 2,
                      "Codex #7: flushed sample was not selected after BatchExportSheet dismissed")
 
+        // P2-2: CropCard edge input must not mutate cropDraft when beginCrop() is rejected (modal sheet or busy).
+        let cropSample = state.activeSample!
+        let cropSel = CropSelection(width: cropSample.width, height: cropSample.height, crop: state.settings.crop)
+        state.showBatchOptions()
+        precondition(!state.acceptsFileDrop, "Drop guard must reject while modal sheet is presented")
+        let appliedDuringModal = CropCard.applyEdgeChange(side: .left, pixels: 8, selection: cropSel, to: state)
+        precondition(!appliedDuringModal && !state.isCropping && state.cropDraft == nil,
+                     "P2-2: CropCard edge input mutated cropDraft while modal sheet blocked beginCrop()")
+        state.showBatchExportSheet = false
+        state.isBusy = true
+        precondition(!state.acceptsFileDrop, "Drop guard must reject while busy")
+        let appliedWhileBusy = CropCard.applyEdgeChange(side: .left, pixels: 8, selection: cropSel, to: state)
+        precondition(!appliedWhileBusy && !state.isCropping && state.cropDraft == nil,
+                     "P2-2: CropCard edge input mutated cropDraft while busy blocked beginCrop()")
+        state.isBusy = false
+        precondition(state.acceptsFileDrop, "Drop guard should allow drop when idle")
+        let appliedIdle = CropCard.applyEdgeChange(side: .left, pixels: 8, selection: cropSel, to: state)
+        precondition(appliedIdle && state.isCropping && state.cropDraft != nil,
+                     "P2-2: CropCard edge input failed to start crop when idle")
+        precondition(CropSelection(width: cropSample.width, height: cropSample.height, crop: state.cropDraft!)[.left] == 8,
+                     "P2-2: CropCard edge input did not apply requested left inset")
+        precondition(!state.acceptsFileDrop, "Drop guard must reject while cropping")
+        state.finishCrop(apply: false)
+        precondition(!state.isCropping && state.cropDraft == nil && state.acceptsFileDrop)
+
+        // Zoom percentage rounding (avoid IEEE-754 truncation like 1.15 * 100 = 114.99999999999999 -> 114%).
+        state.zoomScale = 1.15
+        precondition(state.zoomPercent == 115, "Zoom percentage truncated: got \(state.zoomPercent)")
+        state.zoomScale = 0.996
+        precondition(state.zoomPercent == 100, "Zoom percentage did not round: got \(state.zoomPercent)")
+        state.resetZoom()
+        precondition(state.zoomPercent == 100)
+
+        // Sidebar minimum width accommodates English "Deselect All" + "Clear" without truncation.
+        state.sidebarVisible = true
+        state.inspectorVisible = true
+        precondition(state.minimumWindowWidth == 1014, "Unexpected minimumWindowWidth: \(state.minimumWindowWidth)")
+        state.sidebarVisible = false
+        precondition(state.minimumWindowWidth == 790)
+        state.sidebarVisible = true
+
+        // Extreme wide/thin colorbar width cap in renderSampleWithColorbar.
+        let wideThin = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("WideThin.tif"), sourceFormat: "TIFF",
+            displayName: "WideThin", modelName: "TIFF", serialNumber: "", softwareVersion: "",
+            width: 4000, height: 64, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [UInt16](repeating: 3000, count: 4000 * 64),
+            lumNativeMin: 0, lumNativeMax: 10000, lumActualMin: 3000, lumActualMax: 3000,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        var wideBarSettings = RenderSettings()
+        wideBarSettings.displayMode = .luminescence
+        let wideThinImg = ImageRenderer.renderSampleWithColorbar(wideThin, settings: wideBarSettings)
+        precondition(wideThinImg != nil && wideThinImg!.height == 260 && wideThinImg!.width == 4000 + 260,
+                     "Wide/thin colorbar width not capped: \(wideThinImg?.width ?? -1)x\(wideThinImg?.height ?? -1)")
+        let wideMedium = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("WideMed.tif"), sourceFormat: "TIFF",
+            displayName: "WideMed", modelName: "TIFF", serialNumber: "", softwareVersion: "",
+            width: 4000, height: 800, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [UInt16](repeating: 3000, count: 4000 * 800),
+            lumNativeMin: 0, lumNativeMax: 10000, lumActualMin: 3000, lumActualMax: 3000,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        let wideMedImg = ImageRenderer.renderSampleWithColorbar(wideMedium, settings: wideBarSettings)
+        precondition(wideMedImg != nil && wideMedImg!.height == 800 && wideMedImg!.width == 4000 + 360,
+                     "Wide 4000x800 colorbar cap mismatch: \(wideMedImg?.width ?? -1)x\(wideMedImg?.height ?? -1)")
+        let standardBLT = BLT2Sample(
+            id: UUID(), url: dir.appendingPathComponent("StdBLT.tif"), sourceFormat: "TIFF",
+            displayName: "StdBLT", modelName: "TIFF", serialNumber: "", softwareVersion: "",
+            width: 1344, height: 1100, brightfield: nil, bfNativeMin: 0, bfNativeMax: 65535,
+            luminescence: [UInt16](repeating: 3000, count: 1344 * 1100),
+            lumNativeMin: 0, lumNativeMax: 10000, lumActualMin: 3000, lumActualMax: 3000,
+            exposureMs: nil, bfExposureMs: nil
+        )
+        let stdImg = ImageRenderer.renderSampleWithColorbar(standardBLT, settings: wideBarSettings)
+        precondition(stdImg != nil && stdImg!.height == 1100 && stdImg!.width == 1344 + 295,
+                     "Standard 1344x1100 colorbar width altered: \(stdImg?.width ?? -1)x\(stdImg?.height ?? -1)")
+
+        // Lock-cached NumberFormatter in formatTickValue stays consistent across concurrent detached tasks.
+        let expected15000 = ImageRenderer.formatTickValue(15000, scientific: false)
+        precondition(!expected15000.isEmpty && ImageRenderer.formatTickValue(15000, scientific: true) == "1.5×10⁴")
+        await withTaskGroup(of: Bool.self) { group in
+            for i in 0..<16 {
+                group.addTask {
+                    let s = ImageRenderer.formatTickValue(Double(15000 + (i % 2) * 0), scientific: false)
+                    return s == expected15000
+                }
+            }
+            for await ok in group {
+                precondition(ok, "Concurrent formatTickValue mismatch")
+            }
+        }
+
+        // DisplayMode.luminescence.segmentTitle uses the concise segment key ("发光段标签").
+        precondition(DisplayMode.luminescence.segmentTitle == L10n.tr("发光段标签", defaultValue: "发光"))
+
+        // Root window alert state persists until cleared.
+        state.presentAlert(title: L10n.tr("批量导出已中止"), message: "partial")
+        precondition(state.alertTitle == L10n.tr("批量导出已中止") && state.errorMessage == "partial")
+        state.errorMessage = nil
+
         state.clearAllSamples()
         precondition(state.settings.crop == .full && !state.canUndo && !state.canRedo)
-        print("PASS: reload, pairing, ROI invalidation, undo pruning, grid crop, keyboard/single-axis ROI, errors, batch options, copy scopes, shared ROI, scale isolation, modal guards, deferred sheet URLs, saturated autoRange and bilingual API")
+        print("PASS: reload, pairing, ROI invalidation, undo pruning, grid crop, keyboard/single-axis ROI, errors, batch options, copy scopes, shared ROI, scale isolation, modal guards, deferred sheet URLs, saturated autoRange, CropCard guard, colorbar cap, cached tick formatter, zoom rounding and bilingual API")
     }
 }

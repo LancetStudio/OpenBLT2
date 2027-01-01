@@ -112,6 +112,77 @@ struct VerifyStore {
         precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: prodBundle, receiptURL: xcodeReceipt, isDebugBuild: true) == "Xcode")
         precondition(StoreEnvironmentResolver.offlineFallbackEnvironment(bundleURL: prodBundle, receiptURL: xcodeReceipt, isDebugBuild: false) == "Sandbox")
 
-        print("PASS: trial boundary, rollback, restoration, refunds, replay, record merge, offline env resolution, release environments and repurchase")
+        // P2-3: StoreOffer must not show misleading "some products unavailable" when appRejected or verificationNotice is active.
+        precondition(!StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: true, hasVerificationNotice: true,
+            hasLifetimeProduct: true, hasTrialProduct: true
+        ), "P2-3: appRejected with available products must not show unavailable products notice")
+        precondition(!StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: true, hasVerificationNotice: true,
+            hasLifetimeProduct: false, hasTrialProduct: false
+        ), "P2-3: appRejected without products must defer to verificationNotice")
+        precondition(!StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: true,
+            hasLifetimeProduct: false, hasTrialProduct: false
+        ), "P2-3: active verificationNotice (e.g. timeout) must not duplicate unavailable products notice")
+        precondition(!StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: false,
+            hasLifetimeProduct: true, hasTrialProduct: true
+        ))
+        precondition(StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: false,
+            hasLifetimeProduct: true, hasTrialProduct: false
+        ), "P2-3: locked state with missing trial product must show unavailable notice")
+        precondition(StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: false,
+            hasLifetimeProduct: false, hasTrialProduct: true
+        ), "P2-3: locked state with missing lifetime product must show unavailable notice")
+        for nonLocked: StoreAccess in [.expired, .revoked, .trial(until: end)] {
+            precondition(!nonLocked.showsUnavailableProductsNotice(
+                paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: false,
+                hasLifetimeProduct: true, hasTrialProduct: false
+            ), "P2-3: non-locked state does not require trial product")
+            precondition(nonLocked.showsUnavailableProductsNotice(
+                paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: false,
+                hasLifetimeProduct: false, hasTrialProduct: false
+            ), "P2-3: non-locked state missing lifetime product must show unavailable notice")
+        }
+        precondition(!StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: true, loading: false, appRejected: false, hasVerificationNotice: false,
+            hasLifetimeProduct: false, hasTrialProduct: false
+        ))
+        precondition(!StoreAccess.locked.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: true, appRejected: false, hasVerificationNotice: false,
+            hasLifetimeProduct: false, hasTrialProduct: false
+        ))
+        precondition(!StoreAccess.checking.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: false,
+            hasLifetimeProduct: false, hasTrialProduct: false
+        ))
+        precondition(!StoreAccess.lifetime.showsUnavailableProductsNotice(
+            paymentsRestricted: false, loading: false, appRejected: false, hasVerificationNotice: false,
+            hasLifetimeProduct: false, hasTrialProduct: false
+        ))
+
+        // P2-1: Trial banner / offer sheet presentation must respect busy, cropping, file panel, and modal sheet guards.
+        let activeTrial = StoreAccess.trial(until: end)
+        precondition(activeTrial.canPresentOffer(
+            isBusy: false, isCropping: false, isPresentingFilePanel: false, isModalSheetPresented: false, at: halfway))
+        precondition(!activeTrial.canPresentOffer(
+            isBusy: true, isCropping: false, isPresentingFilePanel: false, isModalSheetPresented: false, at: halfway))
+        precondition(!activeTrial.canPresentOffer(
+            isBusy: false, isCropping: true, isPresentingFilePanel: false, isModalSheetPresented: false, at: halfway))
+        precondition(!activeTrial.canPresentOffer(
+            isBusy: false, isCropping: false, isPresentingFilePanel: true, isModalSheetPresented: false, at: halfway))
+        precondition(!activeTrial.canPresentOffer(
+            isBusy: false, isCropping: false, isPresentingFilePanel: false, isModalSheetPresented: true, at: halfway))
+        precondition(!activeTrial.canPresentOffer(
+            isBusy: false, isCropping: false, isPresentingFilePanel: false, isModalSheetPresented: false, at: end))
+        precondition(!StoreAccess.expired.canPresentOffer(
+            isBusy: false, isCropping: false, isPresentingFilePanel: false, isModalSheetPresented: false, at: halfway))
+        precondition(StoreAccess.lifetime.canPresentOffer(
+            isBusy: false, isCropping: false, isPresentingFilePanel: false, isModalSheetPresented: false, at: halfway))
+
+        print("PASS: trial boundary, rollback, restoration, refunds, replay, record merge, offline env resolution, release environments, repurchase, unavailable-product notice and offer guards")
     }
 }

@@ -266,6 +266,7 @@ final class StorePurchases: ObservableObject {
     @Published private(set) var noticeMessage: StoreNoticeMessage?
     @Published private(set) var verificationNoticeMessage: StoreNoticeMessage?
     @Published private(set) var loading = false
+    @Published private(set) var appRejected = false
 
     var notice: String? { noticeMessage?.localizedText }
     var verificationNotice: String? { verificationNoticeMessage?.localizedText }
@@ -274,7 +275,6 @@ final class StorePurchases: ObservableObject {
     private var ownerLoadFailed = false
     private var record = StoreRecord()
     private var started = false
-    private var appRejected = false
     private var revision = 0
     // A foreground refresh may supersede the refresh started by a purchase.
     // Only the winning snapshot consumes these already verified notifications.
@@ -302,10 +302,22 @@ final class StorePurchases: ObservableObject {
     }
 
     var price: String? { products[StoreID.lifetime]?.displayPrice }
+    var hasLifetimeProduct: Bool { price != nil }
+    var hasTrialProduct: Bool { products[StoreID.trial]?.price == 0 }
     var paymentsRestricted: Bool { !AppStore.canMakePayments }
-    var canBuy: Bool { !paymentsRestricted && !appRejected && access != .checking && access != .lifetime && price != nil }
+    var canBuy: Bool { !paymentsRestricted && !appRejected && access != .checking && access != .lifetime && hasLifetimeProduct }
     var canTry: Bool {
-        !paymentsRestricted && !appRejected && access == .locked && products[StoreID.trial]?.price == 0 && price != nil
+        !paymentsRestricted && !appRejected && access == .locked && hasTrialProduct && hasLifetimeProduct
+    }
+    var showsUnavailableProductsNotice: Bool {
+        access.showsUnavailableProductsNotice(
+            paymentsRestricted: paymentsRestricted,
+            loading: loading,
+            appRejected: appRejected,
+            hasVerificationNotice: verificationNoticeMessage != nil,
+            hasLifetimeProduct: hasLifetimeProduct,
+            hasTrialProduct: hasTrialProduct
+        )
     }
 
     func start() {

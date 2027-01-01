@@ -2,6 +2,7 @@
 .build/
 build/
 Archives/
+Marketing/
 DerivedData/
 xcuserdata/
 *.xcuserstate

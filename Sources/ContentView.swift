@@ -32,13 +32,13 @@ struct ContentView: View {
             .overlay { dropTargetOverlay }
             .overlay { busyOverlay }
             .dropDestination(for: URL.self) { urls, _ in
-                guard !state.isCropping, !state.isBusy else { return false }
+                guard state.acceptsFileDrop else { return false }
                 let files = urls.filter(\.isFileURL)
                 guard !files.isEmpty else { return false }
                 state.openURLs(files)
                 return true
             } isTargeted: { active in
-                isDropTargeted = active && !state.isCropping && !state.isBusy
+                isDropTargeted = active && state.acceptsFileDrop
             }
             .modifier(ContentViewObservers(state: state))
     }
@@ -51,7 +51,7 @@ struct ContentView: View {
             HSplitView {
                 if state.sidebarVisible {
                     SidebarView(state: state)
-                        .frame(minWidth: 204, idealWidth: 224, maxWidth: 320)
+                        .frame(minWidth: 224, idealWidth: 240, maxWidth: 320)
                         .disabled(state.isCropping)
                 }
                 Group {
@@ -73,7 +73,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private var dropTargetOverlay: some View {
-        if isDropTargeted && !state.isCropping {
+        if isDropTargeted && state.acceptsFileDrop {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
                 .background(Color.accentColor.opacity(0.08))
@@ -281,13 +281,6 @@ private struct WorkspaceToolbarContent: CustomizableToolbarContent {
 private struct ContentViewObservers: ViewModifier {
     @ObservedObject var state: AppState
 
-    private var errorAlertPresented: Binding<Bool> {
-        Binding(
-            get: { state.errorMessage != nil },
-            set: { if !$0 { state.errorMessage = nil } }
-        )
-    }
-
     func body(content: Content) -> some View {
         content
             // Fine-grained reactive updates: only re-render what actually changed
@@ -314,11 +307,6 @@ private struct ContentViewObservers: ViewModifier {
             }
             .sheet(isPresented: $state.showBatchExportSheet) {
                 BatchExportSheet(state: state)
-            }
-            .alert(state.alertTitle, isPresented: errorAlertPresented) {
-                Button(L10n.tr("确定"), role: .cancel) { state.errorMessage = nil }
-            } message: {
-                Text(state.errorMessage ?? "")
             }
     }
 }
@@ -373,22 +361,41 @@ struct SidebarView: View {
                     .buttonBorderShape(.circle)
                     .help(L10n.tr("添加 BLT2、16 位原始 TIFF 或实验文件夹 (⌘O)"))
                 }
-                HStack(spacing: 8) {
-                    CapsuleAction(state.selectedSampleIDs.count == state.samples.count ? L10n.tr("取消全选") : L10n.tr("全选")) {
-                        state.toggleSelectAll()
+                let selectAllTitle = state.selectedSampleIDs.count == state.samples.count ? L10n.tr("取消全选") : L10n.tr("全选")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        CapsuleAction(selectAllTitle, preventTruncation: true) {
+                            state.toggleSelectAll()
+                        }
+                        .layoutPriority(1)
+                        Button(role: .destructive) {
+                            confirmClearAll = true
+                        } label: {
+                            Text(L10n.tr("清空"))
+                                .lineLimit(1)
+                                .foregroundStyle((state.isCropping || state.isBusy) ? Color.secondary : Color.red)
+                                .padding(.horizontal, 4)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .fixedSize()
+                        .help(L10n.tr("从工作区移除全部样本，保留原文件"))
                     }
-                    .layoutPriority(1)
-                    Button(role: .destructive) {
-                        confirmClearAll = true
-                    } label: {
-                        Text(L10n.tr("清空"))
-                            .foregroundStyle((state.isCropping || state.isBusy) ? Color.secondary : Color.red)
-                            .padding(.horizontal, 6)
+                    VStack(spacing: 8) {
+                        CapsuleAction(selectAllTitle) {
+                            state.toggleSelectAll()
+                        }
+                        Button(role: .destructive) {
+                            confirmClearAll = true
+                        } label: {
+                            Text(L10n.tr("清空"))
+                                .foregroundStyle((state.isCropping || state.isBusy) ? Color.secondary : Color.red)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .help(L10n.tr("从工作区移除全部样本，保留原文件"))
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .fixedSize()
-                    .help(L10n.tr("从工作区移除全部样本，保留原文件"))
                 }
             }
             .padding(14)
@@ -560,14 +567,14 @@ struct CenterWorkspaceView: View {
                     .accessibilityLabel(L10n.tr("缩小"))
                     .help(L10n.tr("缩小 (⌘-)"))
 
-                    Button("\(Int(state.zoomScale * 100))%") {
+                    Button("\(state.zoomPercent)%") {
                         state.resetZoom()
                     }
                     .monospacedDigit()
                     .fixedSize()
                     .frame(minWidth: 44, minHeight: 26)
                     .contentShape(RoundedRectangle(cornerRadius: 6))
-                    .accessibilityLabel(L10n.fmt("适应窗口，当前 %lld%%", Int(state.zoomScale * 100)))
+                    .accessibilityLabel(L10n.fmt("适应窗口，当前 %lld%%", state.zoomPercent))
                     .help(L10n.tr("适应窗口 (⌘0)"))
 
                     Button {
@@ -1588,17 +1595,39 @@ struct InspectorView: View {
                 Text(L10n.tr("多样本与原始数据"))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    CapsuleAction(L10n.fmt("导出拼图（%lld）", state.selectedSamples.count)) {
-                        state.exportFigureGridNow()
-                    }
-                    .disabled(state.selectedSamples.isEmpty || !state.effectiveUseUnifiedScale ||
-                        (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield))
-                    .help(L10n.fmt("导出已选样本的统一标尺拼图（300 DPI %@）", fmt))
+                let gridExportDisabled = state.selectedSamples.isEmpty || !state.effectiveUseUnifiedScale ||
+                    (state.displayMode.requiresBrightfield && !state.selectionHasBrightfield)
+                let gridExportTitle = L10n.fmt("导出拼图（%lld）", state.selectedSamples.count)
+                let gridExportHelp = L10n.fmt("导出已选样本的统一标尺拼图（300 DPI %@）", fmt)
+                let rawExportTitle = L10n.tr("16 位原始 TIFF")
+                let rawExportHelp = L10n.tr("导出未经裁切与着色的无损 16 位单通道原始发光 TIFF")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        CapsuleAction(gridExportTitle, preventTruncation: true) {
+                            state.exportFigureGridNow()
+                        }
+                        .disabled(gridExportDisabled)
+                        .help(gridExportHelp)
 
-                    CapsuleAction(L10n.tr("16 位原始 TIFF")) { state.exportCurrentRaw16TIFF() }
+                        CapsuleAction(rawExportTitle, preventTruncation: true) {
+                            state.exportCurrentRaw16TIFF()
+                        }
                         .disabled(state.activeSample == nil)
-                        .help(L10n.tr("导出未经裁切与着色的无损 16 位单通道原始发光 TIFF"))
+                        .help(rawExportHelp)
+                    }
+                    VStack(spacing: 8) {
+                        CapsuleAction(gridExportTitle) {
+                            state.exportFigureGridNow()
+                        }
+                        .disabled(gridExportDisabled)
+                        .help(gridExportHelp)
+
+                        CapsuleAction(rawExportTitle) {
+                            state.exportCurrentRaw16TIFF()
+                        }
+                        .disabled(state.activeSample == nil)
+                        .help(rawExportHelp)
+                    }
                 }
                 if !state.effectiveUseUnifiedScale && !state.selectedSampleIDs.isEmpty {
                     Text(L10n.tr("导出多样本拼图需开启「全组统一标尺」或在拼图视图下导出。"))
@@ -1748,11 +1777,11 @@ struct BatchExportSheet: View {
                             set: { state.batchGridDisplayMode = $0 }
                         )
                     ) {
-                        Text(DisplayMode.overlay.localizedTitle).tag(DisplayMode.overlay)
+                        Text(DisplayMode.overlay.segmentTitle).tag(DisplayMode.overlay)
                             .disabled(!state.selectionHasBrightfield)
-                        Text(DisplayMode.luminescence.localizedTitle).tag(DisplayMode.luminescence)
-                        Text(DisplayMode.cutout.localizedTitle).tag(DisplayMode.cutout)
-                        Text(DisplayMode.brightfield.localizedTitle).tag(DisplayMode.brightfield)
+                        Text(DisplayMode.luminescence.segmentTitle).tag(DisplayMode.luminescence)
+                        Text(DisplayMode.cutout.segmentTitle).tag(DisplayMode.cutout)
+                        Text(DisplayMode.brightfield.segmentTitle).tag(DisplayMode.brightfield)
                             .disabled(!state.selectionHasBrightfield)
                     }
                     .pickerStyle(.segmented)

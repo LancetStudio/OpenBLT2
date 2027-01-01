@@ -138,12 +138,20 @@ struct CapsuleAction: View {
     let title: String
     let symbol: String?
     let primary: Bool
+    let preventTruncation: Bool
     let action: () -> Void
 
-    init(_ title: String, systemImage: String? = nil, primary: Bool = false, action: @escaping () -> Void) {
+    init(
+        _ title: String,
+        systemImage: String? = nil,
+        primary: Bool = false,
+        preventTruncation: Bool = false,
+        action: @escaping () -> Void
+    ) {
         self.title = title
         self.symbol = systemImage
         self.primary = primary
+        self.preventTruncation = preventTruncation
         self.action = action
     }
 
@@ -151,7 +159,13 @@ struct CapsuleAction: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
-                Text(title)
+                if preventTruncation {
+                    Text(title)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    Text(title)
+                }
             }
             .frame(maxWidth: .infinity)
         }

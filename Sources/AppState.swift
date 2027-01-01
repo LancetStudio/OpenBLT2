@@ -192,6 +192,19 @@ final class AppState: ObservableObject {
             if access == .revoked || access == .expired { launchURLs.removeAll() }
         }
     }
+
+    func presentStoreOffer() {
+        guard canWork,
+              store.access.canPresentOffer(
+                  isBusy: isBusy,
+                  isCropping: isCropping,
+                  isPresentingFilePanel: isPresentingFilePanel,
+                  isModalSheetPresented: isModalSheetPresented,
+                  at: Date()
+              )
+        else { return }
+        showingStoreOffer = true
+    }
     #endif
 
     private var canWork: Bool {
@@ -208,6 +221,14 @@ final class AppState: ObservableObject {
         #else
         showBatchExportSheet
         #endif
+    }
+
+    var acceptsFileDrop: Bool {
+        !isCropping && !isBusy && !isModalSheetPresented
+    }
+
+    var zoomPercent: Int {
+        Int((zoomScale * 100).rounded())
     }
 
     @Published var isBusy: Bool = false {
@@ -247,7 +268,7 @@ final class AppState: ObservableObject {
 
     var minimumWindowWidth: CGFloat {
         if samples.isEmpty { return 520 }
-        return 500 + (sidebarVisible ? 204 : 0) + (inspectorVisible ? 290 : 0)
+        return 500 + (sidebarVisible ? 224 : 0) + (inspectorVisible ? 290 : 0)
     }
 
     var activeSample: BLT2Sample? {

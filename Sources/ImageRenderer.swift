@@ -425,6 +425,30 @@ enum ImageRenderer {
         return sign * mantissa * pow(10.0, Double(exp))
     }
 
+    private final class FormatterCache: @unchecked Sendable {
+        let lock = NSLock()
+        var decimalFormatters: [String: NumberFormatter] = [:]
+
+        func formatDecimal(_ value: Int, locale: Locale) -> String {
+            let localeID = locale.identifier
+            lock.lock()
+            defer { lock.unlock() }
+            let formatter: NumberFormatter
+            if let cached = decimalFormatters[localeID] {
+                formatter = cached
+            } else {
+                let created = NumberFormatter()
+                created.locale = locale
+                created.numberStyle = .decimal
+                decimalFormatters[localeID] = created
+                formatter = created
+            }
+            return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        }
+    }
+
+    private static let formatterCache = FormatterCache()
+
     static func formatTickValue(_ value: Double, scientific: Bool, fractionDigits: Int = 1) -> String {
         let locale = L10n.effectiveLocale()
         if scientific {
@@ -442,10 +466,7 @@ enum ImageRenderer {
             return String(format: "%@%.\(digits)f×10%@", locale: locale, sign, mantissa, toSuperscript(exp))
         }
         let rounded = Int(value.rounded())
-        let fmt = NumberFormatter()
-        fmt.locale = locale
-        fmt.numberStyle = .decimal
-        return fmt.string(from: NSNumber(value: rounded)) ?? "\(rounded)"
+        return formatterCache.formatDecimal(rounded, locale: locale)
     }
 
     static func tickPositionsAndLabels(
@@ -692,9 +713,10 @@ enum ImageRenderer {
         if settings.displayMode == .brightfield { return renderSample(sample, settings: settings) }
         guard let mainImg = renderSample(sample, settings: settings) else { return nil }
         let (lo, hi) = settings.effectiveRange(for: sample)
-        let barW = max(220, Int(Double(mainImg.width) * 0.22))
         // Ensure small cropped heights still produce a legible colorbar while keeping the sample at exact 1:1 pixels.
         let totalH = max(mainImg.height, 260)
+        let rawBarW = max(220, Int(Double(mainImg.width) * 0.22))
+        let barW = min(rawBarW, max(260, Int(Double(totalH) * 0.45)))
         guard let barImg = renderColorbar(lo: lo, hi: hi, settings: settings, width: barW, height: totalH)
         else {
             return nil

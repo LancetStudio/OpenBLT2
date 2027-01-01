@@ -38,13 +38,27 @@ jobs:
             Tests/VerifyStore.swift \
             -o /tmp/VerifyStore
           /tmp/VerifyStore
-      - name: Build OpenBLT2 macOS Release (unsigned)
+      - name: Build OpenBLT2 macOS Release (community, unsigned)
         run: |
           xcodebuild \
             -project OpenBLT2.xcodeproj \
             -scheme OpenBLT2 \
             -configuration Release \
             -destination 'generic/platform=macOS' \
+            -derivedDataPath /tmp/dd-community \
+            OPENBLT2_CHANNEL=community \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Build OpenBLT2 macOS Release (store, unsigned)
+        run: |
+          xcodebuild \
+            -project OpenBLT2.xcodeproj \
+            -scheme OpenBLT2 \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath /tmp/dd-store \
+            OPENBLT2_CHANNEL=store \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_ALLOWED=NO \
             build

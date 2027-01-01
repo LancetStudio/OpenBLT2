@@ -69,6 +69,34 @@ enum StoreAccess: Equatable, Sendable {
         default: false
         }
     }
+
+    /// Determines whether StoreOffer should display the "some products unavailable" fallback notice.
+    /// Checks actual product availability instead of `!canTry` so receipt/account rejections never
+    /// masquerade as missing App Store products.
+    func showsUnavailableProductsNotice(
+        paymentsRestricted: Bool,
+        loading: Bool,
+        appRejected: Bool,
+        hasVerificationNotice: Bool,
+        hasLifetimeProduct: Bool,
+        hasTrialProduct: Bool
+    ) -> Bool {
+        guard self != .checking, self != .lifetime else { return false }
+        guard !paymentsRestricted, !loading, !appRejected, !hasVerificationNotice else { return false }
+        let missingTrial = (self == .locked) && !hasTrialProduct
+        return !hasLifetimeProduct || missingTrial
+    }
+
+    /// Determines whether presenting the in-workspace StoreOffer sheet is permitted.
+    func canPresentOffer(
+        isBusy: Bool,
+        isCropping: Bool,
+        isPresentingFilePanel: Bool,
+        isModalSheetPresented: Bool,
+        at now: Date
+    ) -> Bool {
+        allowsWork(at: now) && !isBusy && !isCropping && !isPresentingFilePanel && !isModalSheetPresented
+    }
 }
 
 /// A snapshot of a verified non-consumable. Never construct from an unverified StoreKit result.

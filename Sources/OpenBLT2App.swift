@@ -121,6 +121,13 @@ struct OpenBLT2App: App {
     @StateObject private var state = AppState()
     @StateObject private var textUndo = TextUndoObserver()
 
+    private var errorAlertPresented: Binding<Bool> {
+        Binding(
+            get: { state.errorMessage != nil },
+            set: { if !$0 { state.errorMessage = nil } }
+        )
+    }
+
     var body: some Scene {
         Window("OpenBLT2", id: "main") {
             Group {
@@ -129,6 +136,11 @@ struct OpenBLT2App: App {
                 #else
                 ContentView(state: state)
                 #endif
+            }
+            .alert(state.alertTitle, isPresented: errorAlertPresented) {
+                Button(L10n.tr("确定"), role: .cancel) { state.errorMessage = nil }
+            } message: {
+                Text(state.errorMessage ?? "")
             }
             .environment(\.locale, state.effectiveLocale)
             .id(state.appLanguage)
@@ -177,7 +189,7 @@ private struct WorkspaceCommands: Commands {
             Divider()
             #if OPENBLT2_APPSTORE
             Button(L10n.tr("管理购买 / 恢复购买…")) {
-                state.showingStoreOffer = true
+                state.presentStoreOffer()
             }
             .disabled(!canAct)
             #endif

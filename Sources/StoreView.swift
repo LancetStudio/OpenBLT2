@@ -17,10 +17,11 @@ struct StoreWorkspace: View {
                                 Image(systemName: "clock")
                                 Text(L10n.fmt("试用至 %@", L10n.formatDate(end)))
                                 Spacer()
-                                Button(L10n.tr("永久解锁…")) { state.showingStoreOffer = true }
+                                Button(L10n.tr("永久解锁…")) { state.presentStoreOffer() }
                                     .buttonStyle(.borderedProminent)
                                     .buttonBorderShape(.capsule)
                                     .controlSize(.small)
+                                    .disabled(state.isBusy || state.isCropping || state.isModalSheetPresented)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
@@ -111,7 +112,7 @@ struct StoreOffer: View {
                             .foregroundStyle(.secondary)
                     } else if store.loading {
                         ProgressView(L10n.tr("正在获取 App Store 价格…")).controlSize(.small)
-                    } else if store.price == nil || (store.access == .locked && !store.canTry) {
+                    } else if store.showsUnavailableProductsNotice {
                         Text(L10n.tr("部分商品暂不可用，请检查 App Store 连接后重试。"))
                             .foregroundStyle(.secondary)
                     }
