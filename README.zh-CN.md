@@ -74,8 +74,9 @@ build/VerifyStore
 
 默认渠道为 `community`（社区版）；Mac App Store 版通过构建参数 `OPENBLT2_CHANNEL=store` 启用，StoreKit 本地测试目录位于 `Tests/OpenBLT2.storekit`。
 
-## 许可证
+## 许可证与商标声明
 
 [GNU General Public License v3.0（`GPL-3.0-only`）](LICENSE)
 
-Copyright © 2026 Lancet Studio。Mac App Store 官方发行版由唯一著作权人 Lancet Studio 另行发行。向本仓库提交 Pull Request 或代码贡献即表示你同意 Lancet Studio 同时在 GPL-3.0-only 与官方 App Store 发行版条款下使用和分发该贡献。
+- **商标与品牌边界（GPLv3 第 7(e) 条）**：`GPL-3.0-only` **仅开源源代码**，**不授予**使用 **Lancet Studio** 名称与 Logo、**OpenBLT2** 产品名、官方应用图标、商店截图及官方 Bundle ID 的许可。第三方编译、分叉或再分发须替换上述品牌标识，详见 [TRADEMARKS.md](TRADEMARKS.md)。
+- **商店版与外部贡献**：Copyright © 2026–2027 Lancet Studio。Mac App Store 官方发行版由唯一著作权人 Lancet Studio 另行发行。未另行签署书面贡献者许可协议（CLA）前，包含受版权保护代码的外部 Pull Request 不会合入官方 Mac App Store 商业版，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。

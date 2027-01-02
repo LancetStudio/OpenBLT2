@@ -74,8 +74,9 @@ build/VerifyStore
 
 The default channel is `community`. Mac App Store builds use `OPENBLT2_CHANNEL=store` with publisher signing; the local StoreKit test catalog is in `Tests/OpenBLT2.storekit`.
 
-## License
+## License & Trademarks
 
 [GNU General Public License v3.0 (`GPL-3.0-only`)](LICENSE)
 
-Copyright © 2026 Lancet Studio. The official Mac App Store release is distributed separately by Lancet Studio as sole copyright holder. By submitting a pull request or contribution, you agree that Lancet Studio may include and distribute your contribution under both GPL-3.0-only and the official App Store release terms.
+- **Trademarks & Brand Assets (GPLv3 § 7(e))**: `GPL-3.0-only` applies **only to the source code**. It does **not** grant permission to use the **Lancet Studio** name/logo, the **OpenBLT2** product name, official app icons, screenshots, or bundle identifiers. Third-party builds, forks, or redistributions must replace these brand assets — see [TRADEMARKS.md](TRADEMARKS.md).
+- **App Store Releases & Contributions**: Copyright © 2026–2027 Lancet Studio. The official Mac App Store release is distributed separately by Lancet Studio as sole copyright holder. External pull requests containing copyrightable code will not be merged into official Mac App Store commercial releases without a separate written Contributor License Agreement (CLA) — see [CONTRIBUTING.md](CONTRIBUTING.md).
